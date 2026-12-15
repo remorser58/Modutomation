@@ -1,5 +1,13 @@
 # 몯동화,몯쫀쿠,모듀토메이션,모듀메이션 · Modutomation (`modu`)
 
+**모듀토메이션**, **몯동화**, **몯쫀쿠**는 모두 모듀메이션을 가리킵니다.
+
+<p align="center">
+  <a href="https://all.adot.ai/"><img src="adot.webp" alt="모두의 AI 에이닷올(A.ll) 로고" width="30%"></a>
+  <a href="https://eeumcube.daum.net/"><img src="eeum.webp" alt="모두의 AI 이음큐브 로고" width="32%"></a>
+  <a href="https://ai4all.kakao.com/"><img src="talktalk.webp" alt="카카오 톡톡박사 캐릭터와 서비스 소개" width="32%"></a>
+</p>
+
 대한민국 ‘모두의 AI’ 3사 서비스 — **SKT 에이닷올 (`all.adot.ai`)**, **KT/다음 이음큐브 (`eeumcube.daum.net`)**, **카카오 톡톡박사 (`ai4all.kakao.com`)** — 를 하나로 통합한 **OpenAI 호환 2api 게이트웨이 · MCP 서버 · 고도화된 세션 컨텍스트 엔진 · 사용자 하네스 세션 자동 기록/임포트** 스위트입니다.
 
 ---
