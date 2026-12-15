@@ -7,6 +7,24 @@
     <link rel="stylesheet" href="/assets/styles.css" />
   </head>
   <body>
+    <dialog id="unlock" aria-labelledby="unlock-title">
+      <form id="unlock-form" class="stack" autocomplete="off">
+        <h2 id="unlock-title">모듀메이션 Studio 연결</h2>
+        <p>이 기기의 게이트웨이 설정 폴더에서 <code>owner.key</code>의 값을 입력하세요.</p>
+        <label for="gateway-key">로컬 API 키</label>
+        <input
+          id="gateway-key"
+          type="password"
+          class="input"
+          autocomplete="off"
+          autofocus
+          required
+        />
+        <span class="muted">이 탭에서만 사용하며 새로고침하면 지워집니다.</span>
+        <span id="unlock-error" role="alert"></span>
+        <button id="unlock-submit" class="btn primary" type="submit">연결</button>
+      </form>
+    </dialog>
     <div class="layout">
       <aside class="sidebar">
         <div class="brand">
@@ -42,6 +60,7 @@
             <button class="tab" data-tab="connect">인증 &amp; MCP 연결</button>
           </div>
           <div id="health-bar" class="health-bar"></div>
+          <button id="lock-btn" class="btn" hidden>잠그기</button>
         </header>
 
         <section id="tab-chat" class="panel active">

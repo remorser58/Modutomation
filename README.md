@@ -1,4 +1,4 @@
-# Modutomation (`modu`)
+# 모듀메이션 · Modutomation (`modu`)
 
 대한민국 ‘모두의 AI’ 3사 서비스 — **SKT 에이닷올 (`all.adot.ai`)**, **KT/다음 이음큐브 (`eeumcube.daum.net`)**, **카카오 톡톡박사 (`ai4all.kakao.com`)** — 를 하나로 통합한 **OpenAI 호환 2api 게이트웨이 · MCP 서버 · 고도화된 세션 컨텍스트 엔진 · 사용자 하네스 세션 자동 기록/임포트** 스위트입니다.
 
@@ -34,20 +34,42 @@
    - 12종 MCP 도구 (`modu_chat`, `modu_compare`, `modu_models`, `modu_trend`, `modu_tts`, `modu_session_*`, `modu_harness_status`, `modu_adot_notes`)
    - `modu connect <client>` 지원: `omp` (agent + skill 마크다운 포함), `codex` (`config.toml`), `claude-code`, `claude-desktop`, `cursor`, `gemini-cli`, `antigravity`
 
+5. **에이전트 네이티브 `2cli` (`CLI-Anything`) & Bot Hub 로컬 게이트웨이 계약**
+   - `modu install-cli`: `~/.local/bin/modu` · `modutomation` 전역 실행 심 설치 (`--bin-dir`, `--uninstall`)
+   - `modu ask [prompt]` (`stdin` 파이프, `-f <file>` 다중 파일 첨부, `--json`, `--no-fallback`, `-o <file>`)
+   - `modu repl` (`/model`, `/mode`, `/branch`, `/compact`, `/compare`, `/trend`, `/tts`, `/status`)
+   - `modu status [--json]`, `modu cmd [--json] "<의도>"` (읽기 전용 명령어 추천), 시맨틱 종료 코드 (`0`/`1`/`2`/`3`/`4`/`5`)
+   - `GET /v1/capabilities`, `GET /v1/pool`, `Idempotency-Key` SQLite 멱등성 재생(`recorded`/`replayed`/`unknown`), `X-Modutomation-Account` 단일 프로바이더 핀닝 & `owner.key` (`0600`) 인증 지원 (`bothub` 연동 호환)
+
 ---
 
-## 빠른 시작
+## Bot Hub와 함께 설치하기
+
+Bot Hub 1.7.0 이상 통합 ZIP의 `bothub` 폴더에서 `python3 -B bothub.py setup --start`를 실행하세요. 이 명령은 모듀메이션을 포함한 일곱 제품을 준비합니다. 따로 `modu install-cli`를 실행할 필요는 없습니다. 허브를 실행한 채 다른 터미널에서 `python3 -B bothub.py doctor --only modu`로 공급자별 상태를 확인하세요.
+
+- 기본 주소는 `http://127.0.0.1:8790`입니다. 허브는 `$BOTHUB_HOME/gateways/modu`에 전용 설정과 세션을 보관합니다. 이 인스턴스는 다른 개발 도구에 대화를 자동 기록하지 않습니다. 독립 실행 환경은 기존 설정을 사용합니다.
+- 허브는 요청마다 `adot`, `eeum`, `talktalk` 중 한 곳을 지정합니다. 선택한 곳에 문제가 생겨도 다른 곳으로 같은 요청을 보내지 않습니다. 실제 서비스 이용 가능 여부는 각 서비스 로그인과 정책에 따릅니다.
+- 재시도할 때는 비스트리밍 `POST /v1/chat/completions`에 원래의 `Idempotency-Key`와 동일한 입력을 사용하세요. 전송 결과를 확인할 수 없으면 `409 unknown_delivery`로 보류합니다. 계정과 요청을 먼저 확인하세요. 스트리밍과 `/v1/responses`는 이 키를 지원하지 않으며 키가 있으면 전송 전에 거절합니다.
+- 버전을 바꿀 때는 실행 중인 인스턴스를 중지하고 새 폴더에 압축을 푸세요. 기존 `modu`가 다른 실행 파일을 가리키면 설치를 중단합니다. 이전 버전의 설치 명령으로 기존 바로가기를 제거하거나 별도 `--bin-dir`을 선택하세요.
+
+## 독립 실행 (Bun 1.4 이상)
 
 ```bash
-bun install
+bun install --frozen-lockfile --ignore-scripts
+
+# 전역 2cli 명령 설치 (~/.local/bin/modu)
+bun run start install-cli --json
 
 # 상태 진단
+bun run start status --json
 bun run doctor
 
-# 단일 질문 (세션 SQLite + 하네스 JSONL 자동 기록)
+# 단일 질문 / 파이프 / 파일 첨부 (세션 SQLite + 하네스 JSONL 자동 기록)
 bun run start "오늘 서울 날씨와 주요 기술 뉴스 요약해줘"
+git diff | bun run start ask -f src/cli.ts --json "변경 요약해줘"
 
 # 로컬 게이트웨이 + Web Studio + Streamable HTTP MCP 실행
+bun run start auth init-key
 bun run serve --port 8790
 
 # 1클릭 MCP 클라이언트 등록
@@ -55,6 +77,10 @@ bun run connect omp
 bun run connect codex
 bun run connect claude-code
 ```
+
+### Studio 연결
+
+브라우저에서 `http://127.0.0.1:8790`을 열고 로컬 API 키를 입력하세요. 독립 설치의 기본 파일은 `~/.config/modutomation/owner.key`이며, Bot Hub로 설치했다면 `~/.bothub/gateways/modu/owner.key`입니다. 사용자 지정 폴더나 별도 API 키를 설정했다면 그 게이트웨이의 값을 사용하세요. 입력한 키는 탭 메모리에서만 사용합니다. 사용을 마치면 **잠그기**를 누르세요.
 
 ### 카카오 톡톡박사 쿠키 등록 (선택)
 

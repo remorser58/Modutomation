@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -15,7 +16,7 @@ function textResult(text: string, shield: boolean): { content: { type: "text"; t
 }
 
 export function createModuMcpServer(runtime: ModuRuntime): McpServer {
-  const server = new McpServer({ name: "modutomation", version: "0.1.0" });
+  const server = new McpServer({ name: "modutomation", version });
   const shield = runtime.config.enableSecretShield;
 
   server.registerTool(

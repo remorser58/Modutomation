@@ -5,7 +5,7 @@ import type { ProviderBindingRecord, SessionSummaryRecord, TurnRecord } from "./
 export type CompiledContext = {
   readonly strategy: ContextStrategy;
   readonly prompt: string;
-  readonly upstreamConvId: ProviderConvId | undefined;
+  readonly conversationId: ProviderConvId | undefined;
   readonly turnHint: number;
   readonly estimatedTokens: number;
 };
@@ -99,7 +99,7 @@ export function compileContext(options: {
     return {
       strategy: "delta",
       prompt: deltaText,
-      upstreamConvId: options.binding.upstreamConvId,
+      conversationId: options.binding.upstreamConvId,
       turnHint: options.binding.turnCount + 1,
       estimatedTokens: estimateTokens(deltaText),
     };
@@ -110,7 +110,7 @@ export function compileContext(options: {
     return {
       strategy: "fresh",
       prompt: deltaText,
-      upstreamConvId: undefined,
+      conversationId: undefined,
       turnHint: 1,
       estimatedTokens: estimateTokens(deltaText),
     };
@@ -167,7 +167,7 @@ export function compileContext(options: {
   return {
     strategy: compacted || truncatedHistory ? "compacted_window" : "rehydrate",
     prompt,
-    upstreamConvId: undefined,
+    conversationId: undefined,
     turnHint: 1,
     estimatedTokens: estimateTokens(prompt),
   };

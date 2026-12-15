@@ -37,6 +37,7 @@ export class AdotProvider implements ChatProvider {
   readonly jar: CookieJar;
   readonly http: HttpClient;
   private readonly agentId: string;
+  private signedIn = false;
 
   constructor(options?: {
     readonly baseUrl?: string | undefined;
@@ -57,7 +58,13 @@ export class AdotProvider implements ChatProvider {
     return this.jar.size() > 0;
   }
 
+  isLoggedIn(): boolean {
+    // Anonymous bootstrap also creates cookies. Only the upstream profile confirms login.
+    return this.signedIn;
+  }
+
   setCookieHeader(rawCookie: string): void {
+    this.signedIn = false;
     const parsed = new URL(this.baseUrl);
     this.jar.setFromHeader({
       rawCookie,
@@ -69,6 +76,7 @@ export class AdotProvider implements ChatProvider {
   }
 
   clearSession(): void {
+    this.signedIn = false;
     this.jar.clear();
   }
 
@@ -86,28 +94,23 @@ export class AdotProvider implements ChatProvider {
     signal?: AbortSignal,
   ): Promise<{ readonly authenticated: boolean; readonly anonymous: boolean }> {
     try {
-      const me = await this.http.requestJson(
-        { url: `${this.baseUrl}/api/me`, headers: this.headers("application/json", false), signal },
-        AdotMeSchema,
-      );
-      if (me.authenticated || me.anonymous) {
-        this.jar.save();
-        return { authenticated: Boolean(me.authenticated), anonymous: Boolean(me.anonymous) };
-      }
-      await this.http.requestRaw({
-        url: `${this.baseUrl}/login?type=anonymous&redirect_uri=%2Fapi%2Fme`,
+      const profile = {
+        url: `${this.baseUrl}/api/me`,
         headers: this.headers("application/json", false),
         signal,
-      });
-      const verified = await this.http.requestJson(
-        { url: `${this.baseUrl}/api/me`, headers: this.headers("application/json", false), signal },
-        AdotMeSchema,
-      );
-      this.jar.save();
-      return {
-        authenticated: Boolean(verified.authenticated),
-        anonymous: Boolean(verified.anonymous),
       };
+      let me = await this.http.requestJson(profile, AdotMeSchema);
+      if (!me.authenticated && !me.anonymous) {
+        await this.http.requestRaw({
+          url: `${this.baseUrl}/login?type=anonymous&redirect_uri=%2Fapi%2Fme`,
+          headers: this.headers("application/json", false),
+          signal,
+        });
+        me = await this.http.requestJson(profile, AdotMeSchema);
+      }
+      this.signedIn = Boolean(me.authenticated);
+      this.jar.save();
+      return { authenticated: this.signedIn, anonymous: Boolean(me.anonymous) };
     } catch (err) {
       throw mapProviderError({ provider: "adot", label: "에이닷올", err });
     }
@@ -152,6 +155,7 @@ export class AdotProvider implements ChatProvider {
       response = await this.http.requestStream({
         url: `${this.baseUrl}/api/v1/events?agent_id=${encodeURIComponent(this.agentId)}`,
         method: "POST",
+        followRedirects: false,
         headers: this.headers("text/event-stream", true),
         json: {
           dialog_id: generateUuidV7(),

@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { generateUuidV7, type SessionId, type TokenUsage } from "../core/types.ts";
@@ -55,7 +56,7 @@ export function writeCodexSessionTurn(input: CodexMirrorTurnInput): HarnessLinkR
         timestamp: input.timestampIso,
         cwd: input.cwd,
         originator: "Modutomation",
-        cli_version: "0.1.0",
+        cli_version: version,
         source: "cli",
         model_provider: "modutomation",
         model: input.model,

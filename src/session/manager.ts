@@ -1,3 +1,7 @@
+import { Database, SQLiteError } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { ModuConfig } from "../core/config.ts";
 import { ModuProviderError, ModuSessionError } from "../core/errors.ts";
 import {
@@ -5,7 +9,6 @@ import {
   asSessionId,
   type ChatMessage,
   type ChatResult,
-  type ContextStrategy,
   type HarnessTarget,
   type ProviderId,
   type ResearchMode,
@@ -15,7 +18,7 @@ import {
 } from "../core/types.ts";
 import type { ProviderRouter } from "../providers/router.ts";
 import { compactTurnsDeterministically } from "./compactor.ts";
-import { compileContext } from "./context-compiler.ts";
+import { compileContext, type CompiledContext } from "./context-compiler.ts";
 import {
   branchStoredSession,
   extractNewMessages,
@@ -34,6 +37,7 @@ export type ExecuteTurnInput = {
   readonly models?: readonly string[] | undefined;
   readonly fallbackOrder?: readonly ProviderId[] | undefined;
   readonly allowFallbacks?: boolean | undefined;
+  readonly stopOnUnknownDelivery?: boolean | undefined;
   readonly modeOverride?: ResearchMode | undefined;
   readonly instructionSuffix?: string | undefined;
   readonly cwd?: string | undefined;
@@ -45,11 +49,44 @@ export type ExecuteTurnInput = {
   readonly signal?: AbortSignal | undefined;
 };
 
+export class SessionBusyError extends ModuSessionError {
+  constructor(sessionId: string) {
+    super("다른 프로세스에서 이 세션을 사용 중입니다. 잠시 후 다시 시도하세요.", { sessionId });
+    this.name = "SessionBusyError";
+  }
+}
+
+function acquireTurnLock(db: Database, sessionId: SessionId): Database | undefined {
+  const path = db
+    .query<{ file: string }, []>("SELECT file FROM pragma_database_list WHERE name = 'main'")
+    .get()?.file;
+  if (!path) {
+    return undefined; // In-memory stores are private to their connection.
+  }
+
+  // Keep the empty file in place. Unlinking it could give two writers different inodes.
+  const dir = `${path}.turn-locks`;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = createHash("sha256").update(sessionId).digest("hex");
+  const lock = new Database(join(dir, key));
+  try {
+    lock.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;");
+    return lock;
+  } catch (err) {
+    lock.close();
+    if (err instanceof SQLiteError && err.code === "SQLITE_BUSY") {
+      throw new SessionBusyError(sessionId);
+    }
+    throw err;
+  }
+}
+
 export class SessionManager {
   readonly store: SessionStore;
   readonly router: ProviderRouter;
   readonly config: ModuConfig;
   private readonly harnessMirror: HarnessMirrorPort | undefined;
+  private readonly pendingTurns = new Map<SessionId, Promise<void>>();
 
   constructor(options: {
     readonly store: SessionStore;
@@ -132,11 +169,12 @@ export class SessionManager {
   }
 
   async executeTurn(input: ExecuteTurnInput): Promise<TurnExecuteResult> {
+    input.signal?.throwIfAborted();
     const cwd = input.cwd?.trim() || process.cwd();
     const { systemPrompt, conversation } = splitSystemAndConversation(input.messages);
     const prevResp = input.previousResponseId ? asResponseId(input.previousResponseId) : undefined;
 
-    const session = resolveOrCreateSession({
+    const options = {
       store: this.store,
       explicitSessionId: input.explicitSessionId,
       previousResponseId: prevResp,
@@ -145,62 +183,103 @@ export class SessionManager {
       userKey: input.userKey,
       cwd,
       title: input.title,
+    };
+
+    // Resolve and claim the same snapshot. Only the per-session lock spans dispatch.
+    const db = this.store.getDatabase();
+    let lock: Database | undefined;
+    const claim = db.transaction(() => {
+      const session = resolveOrCreateSession(options);
+      const previous = this.pendingTurns.get(session.id);
+      if (!previous) {
+        lock = acquireTurnLock(db, session.id);
+      }
+      return { session, previous };
     });
-
-    const effectiveSystem = systemPrompt || session.systemPrompt;
-    if (systemPrompt && systemPrompt !== session.systemPrompt) {
-      this.store.updateSessionMeta({ id: session.id, systemPrompt });
+    try {
+      let turn = claim.immediate();
+      while (turn.previous) {
+        await turn.previous;
+        input.signal?.throwIfAborted();
+        // A prior commit may have turned this transcript's prefix into a branch.
+        turn = claim.immediate();
+      }
+      const { session } = turn;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      this.pendingTurns.set(session.id, promise);
+      try {
+        return await this.executeSessionTurn(input, session, conversation, systemPrompt, cwd);
+      } finally {
+        this.pendingTurns.delete(session.id);
+        resolve();
+      }
+    } finally {
+      lock?.close();
     }
+  }
 
+  private async executeSessionTurn(
+    input: ExecuteTurnInput,
+    session: SessionRecord,
+    conversation: readonly ChatMessage[],
+    systemPrompt: string,
+    cwd: string,
+  ): Promise<TurnExecuteResult> {
+    const effectiveSystem = systemPrompt || session.systemPrompt;
     const storedTurns = this.store.listTurns(session.id);
     const newMessages = extractNewMessages(storedTurns, conversation);
     const compactedUpToSeq = this.maybeAutoCompact(session.id, storedTurns);
     const summary = this.store.links.getSummary(session.id);
     const latestStoredSeq = storedTurns.at(-1)?.seq ?? 0;
 
-    let selectedStrategy: ContextStrategy = "fresh";
-    let compiledPrompt = "";
-    const runWithRouting = async (forceRehydrate: boolean): Promise<ChatResult> =>
-      this.router.executeRoute({
-        model: input.model ?? this.config.defaultModel,
-        models: input.models,
-        fallbackOrder: input.fallbackOrder,
-        allowFallbacks: input.allowFallbacks,
-        modeOverride: input.modeOverride,
-        onDelta: input.onDelta,
-        onStatus: input.onStatus,
-        signal: input.signal,
-        prepareAttempt: (providerId) => {
-          const binding = this.store.links.getBinding(session.id, providerId);
-          const compiled = compileContext({
-            binding,
-            storedTurns,
-            latestStoredSeq,
-            newMessages,
-            systemPrompt: effectiveSystem,
-            summary,
-            tokenBudget: this.config.contextTokenBudget,
-            instructionSuffix: input.instructionSuffix,
-            forceRehydrate,
-          });
-          selectedStrategy = compiled.strategy;
-          compiledPrompt = compiled.prompt;
-          return compiled;
-        },
+    const contexts = new Map<ProviderId, CompiledContext>();
+    const prepareAttempt = (provider: ProviderId): CompiledContext => {
+      // A later mode on the same provider must see any earlier unsynchronized attempt.
+      const binding = this.store.links.getBinding(session.id, provider);
+      const compiled = compileContext({
+        binding,
+        storedTurns,
+        latestStoredSeq,
+        newMessages,
+        systemPrompt: effectiveSystem,
+        summary,
+        tokenBudget: this.config.contextTokenBudget,
+        instructionSuffix: input.instructionSuffix,
+        forceRehydrate: effectiveSystem !== session.systemPrompt,
       });
+      // Only persistTurn can certify that an upstream delta reached local history.
+      if (binding && compiled.conversationId) {
+        this.store.links.upsertBinding({ ...binding, syncedSeq: 0 });
+      }
+      contexts.set(provider, compiled);
+      return compiled;
+    };
+    const route = { ...input, model: input.model ?? this.config.defaultModel, prepareAttempt };
 
     let routeRes: ChatResult;
     try {
-      routeRes = await runWithRouting(false);
+      routeRes = await this.router.executeRoute(route);
     } catch (err) {
-      if (err instanceof ModuProviderError && err.isSessionNotFound) {
-        this.store.links.deleteBinding(session.id, err.provider);
-        routeRes = await runWithRouting(true);
-      } else {
+      if (
+        !(err instanceof ModuProviderError) ||
+        !err.isSessionNotFound ||
+        !contexts.has(err.provider) ||
+        !this.store.links.getBinding(session.id, err.provider) ||
+        (input.stopOnUnknownDelivery && !contexts.get(err.provider)?.conversationId)
+      ) {
         throw err;
       }
+      this.store.links.deleteBinding(session.id, err.provider);
+      routeRes = await this.router.executeRoute(route, err.provider);
     }
 
+    const compiled = contexts.get(routeRes.provider);
+    if (!compiled) {
+      throw new ModuProviderError({
+        provider: routeRes.provider,
+        message: "응답한 프로바이더의 요청 기록이 없습니다.",
+      });
+    }
     return recordExecutedTurn({
       store: this.store,
       harnessMirror: this.harnessMirror,
@@ -208,8 +287,8 @@ export class SessionManager {
       storedTurns,
       newMessages,
       routeRes,
-      selectedStrategy,
-      compiledPrompt,
+      compiled,
+      systemPrompt: effectiveSystem,
       cwd,
       userKey: input.userKey,
       harnessTargetsOverride: input.harnessTargetsOverride,

@@ -40,6 +40,10 @@ export class SessionStore {
     this.db.close();
   }
 
+  getDatabase(): Database {
+    return this.db;
+  }
+
   createSession(options?: {
     readonly id?: SessionId | undefined;
     readonly title?: string | undefined;
@@ -92,6 +96,12 @@ export class SessionStore {
       this.db.query("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?").all(limit),
     );
     return rows.map(mapSessionRow);
+  }
+
+  countSessions(): number {
+    const row = toRawRow(this.db.query("SELECT COUNT(*) AS count FROM sessions").get());
+    const count = row?.["count"];
+    return typeof count === "number" ? count : 0;
   }
 
   updateSessionMeta(options: {

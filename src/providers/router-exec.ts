@@ -14,15 +14,18 @@ export async function executeFallbackChain(options: {
   readonly providers: Readonly<Record<ProviderId, ChatProvider>>;
   readonly breaker: CircuitBreaker;
   readonly targets: readonly RouteTarget[];
+  readonly stopOnUnknownDelivery?: boolean | undefined;
   readonly prepareAttempt: (provider: ProviderId, attemptIndex: number) => AttemptPlan;
   readonly onDelta?: ((chunk: string) => void) | undefined;
   readonly onStatus?: ((status: string) => void) | undefined;
   readonly signal?: AbortSignal | undefined;
 }): Promise<ChatResult> {
   const attempts: AttemptRecord[] = [];
-  let lastError: unknown;
+  let lastError: Error | undefined;
+  let allRejected = true;
 
   for (const [idx, target] of options.targets.entries()) {
+    options.signal?.throwIfAborted();
     const plan = options.prepareAttempt(target.provider, idx);
     let emitted = false;
     const guardedDelta = options.onDelta
@@ -71,45 +74,45 @@ export async function executeFallbackChain(options: {
         error: emptyErr.message,
       });
       lastError = emptyErr;
-      if (emitted) {
-        throw emptyErr;
-      }
     } catch (err) {
       if (err instanceof ModuProviderError && err.isSessionNotFound) {
         throw err;
       }
-      if (
-        err instanceof ModuAuthError ||
-        err instanceof ModuProviderError ||
-        err instanceof Error
-      ) {
-        options.breaker.recordFailure(target.provider, err);
-        attempts.push({
-          provider: target.provider,
-          ok: false,
-          latencyMs: 0,
-          strategy: plan.strategy,
-          error: err.message,
-        });
-        lastError = err;
-        if (emitted) {
-          throw err;
-        }
-        continue;
+      if (!(err instanceof Error)) {
+        throw err;
       }
-      throw err;
+      options.breaker.recordFailure(target.provider, err);
+      attempts.push({
+        provider: target.provider,
+        ok: false,
+        latencyMs: 0,
+        strategy: plan.strategy,
+        error: err.message,
+      });
+      lastError = err;
+    }
+    const rejected =
+      lastError instanceof ModuAuthError ||
+      (lastError instanceof ModuProviderError &&
+        (lastError.status === 401 || lastError.status === 403 || lastError.status === 429));
+    allRejected &&= rejected;
+    if (emitted || options.signal?.aborted || (options.stopOnUnknownDelivery && !rejected)) {
+      throw lastError;
     }
   }
 
-  const msg =
-    lastError instanceof Error
-      ? lastError.message
-      : typeof lastError === "string"
-        ? lastError
-        : "unknown error";
+  if (options.targets.length === 1) {
+    if (lastError instanceof ModuAuthError || lastError instanceof ModuProviderError) {
+      throw lastError;
+    }
+  }
+  const rejection = allRejected && lastError instanceof ModuProviderError ? lastError : undefined;
   throw new ModuProviderError({
-    provider: options.targets[0]?.provider ?? "adot",
-    message: `모든 프로바이더 호출 실패: ${msg}`,
+    provider: rejection?.provider ?? options.targets[0]?.provider ?? "adot",
+    message: `모든 프로바이더 호출 실패: ${lastError?.message ?? "unknown error"}`,
+    status: rejection?.status,
+    isQuotaExceeded: rejection?.isQuotaExceeded,
+    retryAfterSec: rejection?.retryAfterSec,
     cause: lastError,
   });
 }

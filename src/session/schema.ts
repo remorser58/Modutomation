@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 
 export function initializeSessionSchema(db: Database): void {
+  db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(`
@@ -86,6 +87,18 @@ export function initializeSessionSchema(db: Database): void {
       ordinal INTEGER NOT NULL,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (session_id, target)
+    );
+
+    CREATE TABLE IF NOT EXISTS gateway_idempotency (
+      idem_key TEXT PRIMARY KEY,
+      request_hash TEXT NOT NULL,
+      state TEXT NOT NULL,
+      status_code INTEGER NOT NULL DEFAULT 0,
+      response_json TEXT NOT NULL DEFAULT '',
+      headers_json TEXT NOT NULL DEFAULT '{}',
+      provider TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
   `);
 }

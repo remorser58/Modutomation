@@ -1,4 +1,4 @@
-export const MODUTOMATION_VERSION = "0.1.0";
+export { version as MODUTOMATION_VERSION } from "../package.json";
 
 export { createModuRuntime, type ModuRuntime } from "./runtime.ts";
 export { createGatewayApp } from "./gateway/app.ts";

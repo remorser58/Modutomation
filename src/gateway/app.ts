@@ -14,7 +14,9 @@ import {
 } from "../core/errors.ts";
 import { handleMcpHttpRequest } from "../mcp/http.ts";
 import type { ModuRuntime } from "../runtime.ts";
-import { defaultIsLoopbackRequest, registerAdminRoutes } from "./routes-admin.ts";
+import { SessionBusyError } from "../session/manager.ts";
+import { registerAdminRoutes, defaultIsLoopbackRequest } from "./routes-admin.ts";
+import { registerBothubRoutes } from "./routes-bothub.ts";
 import { registerOpenAiRoutes } from "./routes-openai.ts";
 import { registerResponsesRoute } from "./routes-responses.ts";
 
@@ -41,30 +43,67 @@ function readPublicAsset(publicDir: string, relName: string): string | undefined
 
 function errorStatusFromError(err: unknown): {
   readonly status: number;
+  readonly code: string;
   readonly type: string;
   readonly msg: string;
 } {
   if (err instanceof ZodError) {
     return {
       status: 400,
+      code: "validation_error",
       type: "invalid_request_error",
       msg: err.issues.map((i) => i.message).join("; "),
     };
   }
   if (err instanceof ModuValidationError || err instanceof ModuHarnessError) {
-    return { status: 400, type: "invalid_request_error", msg: err.message };
+    return {
+      status: 400,
+      code: "validation_error",
+      type: "invalid_request_error",
+      msg: err.message,
+    };
   }
   if (err instanceof ModuAuthError) {
-    return { status: 401, type: "authentication_error", msg: `${err.message} (${err.guidance})` };
+    return {
+      status: 401,
+      code: "login_required",
+      type: "authentication_error",
+      msg: `${err.message} (${err.guidance})`,
+    };
+  }
+  if (err instanceof SessionBusyError) {
+    return { status: 409, code: "session_busy", type: "conflict_error", msg: err.message };
   }
   if (err instanceof ModuSessionError) {
-    return { status: 404, type: "not_found_error", msg: err.message };
+    return { status: 404, code: "session_not_found", type: "not_found_error", msg: err.message };
   }
   if (err instanceof ModuProviderError) {
-    return { status: err.status ?? 502, type: "upstream_error", msg: err.message };
+    if (err.cause instanceof ModuAuthError || err.status === 401) {
+      return {
+        status: 401,
+        code: "login_required",
+        type: "authentication_error",
+        msg: err.message,
+      };
+    }
+    if (err.isQuotaExceeded || err.status === 429 || err.status === 403) {
+      return {
+        status: 429,
+        code: err.isQuotaExceeded ? "quota_exhausted" : "provider_cooldown",
+        type: "rate_limit_error",
+        msg: err.message,
+      };
+    }
+    return {
+      status: err.status ?? 502,
+      code: "upstream_error",
+      type: "upstream_error",
+      msg: err.message,
+    };
   }
   return {
     status: 500,
+    code: "internal_error",
     type: "internal_error",
     msg: err instanceof Error ? err.message : "Internal server error",
   };
@@ -92,6 +131,9 @@ export function createGatewayApp(
         "X-Modu-Session-Id",
         "X-Modu-Conversation-Id",
         "X-Modu-Cwd",
+        "Idempotency-Key",
+        "X-Modutomation-Account",
+        "X-Modutomation-No-Fallback",
         "Mcp-Session-Id",
       ],
       exposeHeaders: [
@@ -102,6 +144,8 @@ export function createGatewayApp(
         "X-Modu-Latency-Ms",
         "X-Modu-Fallback-Used",
         "X-Modu-Harness-Synced",
+        "X-Modutomation-Idempotency",
+        "X-Modutomation-Account",
       ],
     }),
   );
@@ -158,6 +202,7 @@ export function createGatewayApp(
   });
 
   registerOpenAiRoutes(app, runtime);
+  registerBothubRoutes(app, runtime);
   registerResponsesRoute(app, runtime);
   registerAdminRoutes(app, runtime, isLoopback);
 
@@ -166,10 +211,13 @@ export function createGatewayApp(
   app.onError((err) => {
     const mapped = errorStatusFromError(err);
     const status = mapped.status >= 400 && mapped.status <= 599 ? mapped.status : 500;
-    return new Response(JSON.stringify({ error: { message: mapped.msg, type: mapped.type } }), {
-      status,
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-    });
+    return new Response(
+      JSON.stringify({ error: { code: mapped.code, message: mapped.msg, type: mapped.type } }),
+      {
+        status,
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+      },
+    );
   });
 
   return app;

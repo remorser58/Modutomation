@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { extractCookieFromCurl, getAuthGuide } from "../auth/curl-import.ts";
+import { atomicWriteText } from "../core/config.ts";
 import { ModuValidationError } from "../core/errors.ts";
 import { PROVIDER_IDS, type ProviderId } from "../core/types.ts";
 import {
@@ -12,6 +14,7 @@ import {
   MCP_CLIENT_IDS,
 } from "../mcp/clients.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { parseCliArgs } from "./args.ts";
 
 function parseProvider(raw?: string): ProviderId {
   const found = PROVIDER_IDS.find((p) => p === raw?.trim().toLowerCase());
@@ -68,14 +71,51 @@ export async function runAuthCommand(runtime: ModuRuntime, argv: readonly string
     return;
   }
 
-  throw new ModuValidationError(`알 수 없는 auth 명령입니다: ${sub} (status|import-curl|clear)`, {
-    field: "subcommand",
-  });
+  if (sub === "init-key") {
+    const parsed = parseCliArgs({
+      args: rest,
+      options: {
+        force: { type: "boolean", default: false },
+        show: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
+      },
+    });
+    const keyPath = join(runtime.configDir, "owner.key");
+    let created = false;
+    let token = "";
+    if (existsSync(keyPath) && !parsed.values.force) {
+      token = readFileSync(keyPath, "utf8").trim();
+      if (!token) {
+        throw new ModuValidationError(
+          `기존 키 파일이 비어 있습니다: ${keyPath}\n다시 생성하려면 modu auth init-key --force를 실행하세요.`,
+          { field: "owner.key" },
+        );
+      }
+    } else {
+      token = randomBytes(32).toString("base64url");
+      atomicWriteText(keyPath, `${token}\n`, 0o600);
+      created = true;
+    }
+    const output = parsed.values.show ? { keyPath, created, key: token } : { keyPath, created };
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    return;
+  }
+
+  throw new ModuValidationError(
+    `알 수 없는 auth 명령입니다: ${sub} (status|import-curl|clear|init-key)`,
+    {
+      field: "subcommand",
+    },
+  );
 }
 
 export function runConnectCommand(runtime: ModuRuntime, argv: readonly string[]): void {
-  const target = argv[0] ?? "status";
-  const arg2 = argv[1];
+  const { positionals } = parseCliArgs({
+    args: argv,
+    options: {},
+    positionals: argv[0] === "remove" ? 2 : 1,
+  });
+  const [target = "status", arg2] = positionals;
   const opts = { configDir: runtime.configDir };
 
   if (target === "status") {

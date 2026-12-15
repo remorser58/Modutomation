@@ -7,8 +7,28 @@ function el(id) {
   return document.getElementById(id);
 }
 
+let gatewayKey = "";
+const unlock = el("unlock");
+
+async function gatewayFetch(url, options = {}) {
+  const headers = new Headers(options.headers);
+  if (gatewayKey) headers.set("Authorization", "Bearer " + gatewayKey);
+  const res = await fetch(url, { ...options, headers, mode: "same-origin", redirect: "error" });
+  if (res.status === 401) {
+    const data = await res.clone().json();
+    if (data.error?.message === "Invalid API key.") {
+      const message = gatewayKey ? "키가 일치하지 않습니다. 입력한 값을 확인하세요." : "";
+      gatewayKey = "";
+      el("unlock-error").textContent = message;
+      if (!unlock.open) unlock.showModal();
+      throw new Error("Studio에 연결하려면 로컬 API 키가 필요합니다.");
+    }
+  }
+  return res;
+}
+
 async function apiJson(url, opts) {
-  const res = await fetch(url, opts);
+  const res = await gatewayFetch(url, opts);
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error ? data.error.message : "HTTP " + res.status);
@@ -17,14 +37,16 @@ async function apiJson(url, opts) {
 }
 
 async function refreshMeta() {
-  const [health, modelsRes, sessionsRes] = await Promise.all([
+  const modelsRes = await apiJson("/v1/models");
+  const [health, sessionsRes, pool] = await Promise.all([
     apiJson("/v1/health"),
-    apiJson("/v1/models"),
     apiJson("/v1/sessions"),
+    apiJson("/v1/pool"),
   ]);
 
   state.models = modelsRes.data || [];
   const select = el("model-select");
+  const previous = select.value;
   select.innerHTML = "";
   for (const m of state.models) {
     const opt = document.createElement("option");
@@ -33,14 +55,14 @@ async function refreshMeta() {
     select.appendChild(opt);
   }
 
+  if (state.models.some((m) => m.id === previous)) select.value = previous;
   const healthBar = el("health-bar");
   healthBar.innerHTML = "";
-  for (const [name, st] of Object.entries(health.providers || {})) {
+  for (const account of pool.accounts) {
     const span = document.createElement("span");
-    span.className = "badge " + (st.cooldownRemainingSec > 0 ? "warn" : "ok");
-    span.textContent =
-      name +
-      (st.cooldownRemainingSec > 0 ? " cooldown " + st.cooldownRemainingSec + "s" : " ready");
+    span.className = "badge " + (account.state === "ready" ? "ok" : "warn");
+    const label = account.state === "login_required" ? "로그인 필요" : account.state;
+    span.textContent = account.id + " · " + label;
     healthBar.appendChild(span);
   }
 
@@ -110,16 +132,26 @@ function appendMessageBubble(role, text, meta) {
   return div;
 }
 
+function setChatBusy(busy) {
+  for (const control of document.querySelectorAll(
+    "#chat-form > *, #new-session-btn, #branch-btn, #compact-btn",
+  )) {
+    control.disabled = busy;
+  }
+  el("session-list").inert = busy;
+}
+
 el("chat-form").onsubmit = async (e) => {
   e.preventDefault();
   const prompt = el("chat-input").value.trim();
-  if (!prompt) return;
+  if (!prompt || el("chat-input").disabled) return;
+  setChatBusy(true);
   el("chat-input").value = "";
   appendMessageBubble("user", prompt, "");
   const botDiv = appendMessageBubble("assistant", "응답 생성 중...", "");
 
   try {
-    const res = await fetch("/v1/chat/completions", {
+    const res = await gatewayFetch("/v1/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -143,14 +175,19 @@ el("chat-form").onsubmit = async (e) => {
     sub.className = "msg-meta";
     sub.textContent = provider + " | strategy=" + strategy + " | harness=" + synced;
     botDiv.appendChild(sub);
-    await refreshMeta();
   } catch (err) {
     botDiv.textContent = "오류: " + err.message;
+    el("chat-input").value = prompt;
+    return;
+  } finally {
+    setChatBusy(false);
+    el("chat-input").focus();
   }
+  await connectStudio();
 };
 
 el("chat-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     el("chat-form").requestSubmit();
   }
@@ -228,7 +265,7 @@ el("compare-form").onsubmit = async (e) => {
 
 el("tts-form").onsubmit = async (e) => {
   e.preventDefault();
-  const res = await fetch("/v1/audio/speech", {
+  const res = await gatewayFetch("/v1/audio/speech", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ input: el("tts-text").value, voice: el("tts-voice").value }),
@@ -277,4 +314,31 @@ for (const btn of document.querySelectorAll(".tab")) {
   };
 }
 
-void refreshMeta();
+unlock.oncancel = (event) => event.preventDefault();
+
+async function connectStudio() {
+  el("unlock-submit").disabled = true;
+  try {
+    await refreshMeta();
+    unlock.close();
+    el("lock-btn").hidden = !gatewayKey;
+  } catch (error) {
+    if (!unlock.open) {
+      el("unlock-error").textContent = error.message;
+      unlock.showModal();
+    }
+  } finally {
+    el("unlock-submit").disabled = false;
+  }
+}
+
+el("unlock-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const input = el("gateway-key");
+  gatewayKey = input.value.trim();
+  input.value = "";
+  await connectStudio();
+};
+
+el("lock-btn").onclick = () => location.reload();
+void connectStudio();

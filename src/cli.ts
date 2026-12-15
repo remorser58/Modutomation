@@ -1,10 +1,6 @@
 #!/usr/bin/env bun
-import { parseArgs } from "node:util";
-import { ModuError } from "./core/errors.ts";
-import { createGatewayApp } from "./gateway/app.ts";
-import { MODUTOMATION_VERSION } from "./index.ts";
-import { runStdioMcpServer } from "./mcp/stdio.ts";
-import { createModuRuntime } from "./runtime.ts";
+import { parseCliArgs } from "./cli/args.ts";
+import { runCmdCommand, runInstallCliCommand, runStatusCommand } from "./cli/commands-2cli.ts";
 import {
   runChatCommand,
   runCompareCommand,
@@ -13,26 +9,42 @@ import {
 } from "./cli/commands-chat.ts";
 import { runAuthCommand, runConnectCommand, runDoctorCommand } from "./cli/commands-ops.ts";
 import { runSessionCommand } from "./cli/commands-session.ts";
+import { classifyExitCode } from "./cli/exit-codes.ts";
+import { runReplCommand } from "./cli/repl.ts";
+import { ModuError, ModuValidationError } from "./core/errors.ts";
+import { createGatewayApp } from "./gateway/app.ts";
+import { MODUTOMATION_VERSION } from "./index.ts";
+import { runStdioMcpServer } from "./mcp/stdio.ts";
+import { createModuRuntime } from "./runtime.ts";
 
 function printHelp(): void {
   process.stdout
-    .write(`Modutomation v${MODUTOMATION_VERSION} - 모두의 AI 통합 2api, MCP, 하네스 세션 브리지
+    .write(`Modutomation v${MODUTOMATION_VERSION} - 모두의 AI 통합 2api, 2cli, MCP, 하네스 세션 브리지
 
 Usage:
-  modu "<prompt>"                      질문 실행 (세션 + 하네스 자동 기록)
-  modu chat [opts] "<prompt>"          상세 옵션으로 대화 (--model, --session, -c, --mode, --harness)
+  modu ask [opts] "<prompt>"           원샷 질문 실행 (stdin 파이프, -f 파일첨부, --json 지원)
+  modu "<prompt>"                      ask 단축 실행 (세션 + 하네스 자동 기록)
+  modu chat [opts] "<prompt>"          ask 별칭
+  modu repl [opts]                     대화형 멀티턴 REPL (TTY 단독 실행 시 기본값)
+  modu status [--json]                 프로바이더·세션·하네스 상태 요약
+  modu cmd [opts] "<intent>"           macOS/Linux 셸 명령 추천 (자동 실행 없음)
+  modu install-cli [--bin-dir D] [--uninstall] [--json]  modu / modutomation 실행 파일 설치·제거
   modu serve [--host H] [--port P]     OpenAI 호환 2api 게이트웨이 + Web Studio + /mcp 시작
   modu mcp                             stdio MCP 서버 실행
   modu connect <client|all|status|remove>  MCP 클라이언트 자동 등록 (omp, codex, claude-code 등)
-  modu auth <status|import-curl|clear> 프로바이더 인증/쿠키 관리
+  modu auth <status|import-curl|clear|init-key> 프로바이더 인증/쿠키/로컬 키 관리
   modu session <list|show|branch|compact|search|import|harness-status>
   modu compare "<prompt>"              3사 병렬 응답 비교
   modu tts "<text>" [-v mina] [-o out.mp3]
   modu trend [--json]                  다음 실시간 트렌드
   modu doctor                          환경, DB, 하네스, MCP 클라이언트 진단
 
+Exit codes:
+  0=성공, 1=일반/업스트림 오류, 2=인자/검증 오류, 3=인증 필요, 4=한도/쿨다운, 5=승인/정책 차단
+
 Global option:
   --config-dir <path>                  설정 및 SQLite DB 디렉터리 지정
+  --                                   이후 인자는 옵션으로 해석하지 않음
 `);
 }
 
@@ -47,13 +59,17 @@ function stripGlobalFlags(argv: readonly string[]): {
     if (token === undefined) {
       continue;
     }
-    if (token === "--config-dir") {
-      configDir = argv[i + 1];
-      i += 1;
-      continue;
+    if (token === "--") {
+      rest.push(...argv.slice(i));
+      break;
     }
-    if (token.startsWith("--config-dir=")) {
-      configDir = token.slice("--config-dir=".length);
+    if (token === "--config-dir" || token.startsWith("--config-dir=")) {
+      const end = i + (token === "--config-dir" ? 2 : 1);
+      configDir = parseCliArgs({
+        args: argv.slice(i, end),
+        options: { "config-dir": { type: "string" } },
+      }).values["config-dir"];
+      i = end - 1;
       continue;
     }
     rest.push(token);
@@ -65,22 +81,21 @@ async function runServeCommand(
   configDir: string | undefined,
   argv: readonly string[],
 ): Promise<void> {
-  const runtime = createModuRuntime({ configDir });
-  const parsed = parseArgs({
-    args: [...argv],
-    options: {
-      host: { type: "string", default: runtime.config.host },
-      port: { type: "string", default: String(runtime.config.port) },
-    },
-    allowPositionals: true,
-    strict: false,
+  const { values } = parseCliArgs({
+    args: argv,
+    options: { host: { type: "string" }, port: { type: "string" } },
   });
-  const host = typeof parsed.values.host === "string" ? parsed.values.host : runtime.config.host;
-  const port =
-    Number(typeof parsed.values.port === "string" ? parsed.values.port : runtime.config.port) ||
-    8790;
+  const port = values.port === undefined ? undefined : Number(values.port);
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65_535)) {
+    throw new ModuValidationError("--port 값은 1~65535 사이의 정수여야 합니다.", { field: "port" });
+  }
+  const runtime = createModuRuntime({ configDir });
   const app = createGatewayApp(runtime);
-  const server = Bun.serve({ hostname: host, port, fetch: app.fetch });
+  const server = Bun.serve({
+    hostname: values.host?.trim() ?? runtime.config.host,
+    port: port ?? runtime.config.port,
+    fetch: app.fetch,
+  });
 
   process.stderr.write(`Modutomation Studio: http://${server.hostname}:${server.port}/\n`);
   process.stderr.write(`OpenAI 2api BaseURL: http://${server.hostname}:${server.port}/v1\n`);
@@ -101,7 +116,11 @@ async function main(): Promise<number> {
   const { configDir, rest } = stripGlobalFlags(Bun.argv.slice(2));
   const cmd = rest[0];
 
-  if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
+  if (cmd === "-h" || cmd === "--help" || cmd === "help") {
+    printHelp();
+    return 0;
+  }
+  if (cmd === undefined && !process.stdin.isTTY) {
     printHelp();
     return 0;
   }
@@ -109,7 +128,10 @@ async function main(): Promise<number> {
     process.stdout.write(`${MODUTOMATION_VERSION}\n`);
     return 0;
   }
-
+  if (cmd === "install-cli") {
+    runInstallCliCommand(rest.slice(1));
+    return 0;
+  }
   if (cmd === "serve") {
     await runServeCommand(configDir, rest.slice(1));
     return 0;
@@ -117,14 +139,30 @@ async function main(): Promise<number> {
 
   const runtime = createModuRuntime({ configDir });
   if (cmd === "mcp") {
+    parseCliArgs({ args: rest.slice(1), options: {} });
     await runStdioMcpServer(runtime);
     return 0;
   }
 
   try {
     switch (cmd) {
+      case undefined:
+      case "repl":
+        try {
+          await runReplCommand(runtime, rest.slice(1));
+        } finally {
+          process.stdin.pause();
+        }
+        break;
+      case "ask":
       case "chat":
         await runChatCommand(runtime, rest.slice(1));
+        break;
+      case "cmd":
+        await runCmdCommand(runtime, rest.slice(1));
+        break;
+      case "status":
+        await runStatusCommand(runtime, rest.slice(1));
         break;
       case "compare":
         await runCompareCommand(runtime, rest.slice(1));
@@ -145,6 +183,7 @@ async function main(): Promise<number> {
         runConnectCommand(runtime, rest.slice(1));
         break;
       case "doctor":
+        parseCliArgs({ args: rest.slice(1), options: { json: { type: "boolean" } } });
         runDoctorCommand(runtime);
         break;
       default:
@@ -169,7 +208,16 @@ if (import.meta.main) {
         : err instanceof Error
           ? err.message
           : String(err);
-    process.stderr.write(`Error: ${msg}\n`);
-    process.exitCode = 1;
+    const end = Bun.argv.indexOf("--", 2);
+    const wantsJson = Bun.argv.slice(2, end < 0 ? undefined : end).includes("--json");
+    if (wantsJson) {
+      const errCode = err instanceof ModuError ? err.code : "ERROR";
+      process.stderr.write(
+        `${JSON.stringify({ ok: false, error: { code: errCode, message: msg } })}\n`,
+      );
+    } else {
+      process.stderr.write(`Error: ${msg}\n`);
+    }
+    process.exitCode = classifyExitCode(err);
   }
 }

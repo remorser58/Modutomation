@@ -30,6 +30,7 @@ export class ToktokProvider implements ChatProvider {
   readonly aoaHttp: HttpClient;
   readonly chatkitHttp: HttpClient;
   private cachedToken: string | undefined;
+  private lastDirectReply: { threadId: string; turn: number; hash: number | bigint } | undefined;
 
   constructor(options?: {
     readonly aoaUrl?: string | undefined;
@@ -140,6 +141,13 @@ export class ToktokProvider implements ChatProvider {
 
   async chat(input: ProviderChatInput): Promise<ProviderChatOutput> {
     const t0 = Date.now();
+    // Direct callers can omit the session's turn hint. Only use a consecutive reply as evidence.
+    const last = this.lastDirectReply;
+    this.lastDirectReply = undefined;
+    const previous =
+      input.turnHint === undefined && input.conversationId === last?.threadId ? last : undefined;
+    const turn = input.turnHint ?? (previous?.turn ?? 0) + 1;
+    const knownTurn = !input.conversationId || turn > 1;
     let token = await this.getAccessToken(false, input.signal);
     let threadId = input.conversationId;
     if (!threadId) {
@@ -165,6 +173,7 @@ export class ToktokProvider implements ChatProvider {
         const response = await this.chatkitHttp.requestStream({
           url: runUrl,
           method: "POST",
+          followRedirects: false,
           headers: this.chatkitHeaders(token, "text/event-stream"),
           json: { input: { prompt: input.prompt } },
           signal: input.signal,
@@ -191,12 +200,15 @@ export class ToktokProvider implements ChatProvider {
       }
     }
 
-    if (chunks.length === 0) {
+    if (chunks.length === 0 && knownTurn) {
       const recovered = await fetchToktokLatestAssistant({
         chatkitHttp: this.chatkitHttp,
         chatkitUrl: this.chatkitUrl,
         makeHeaders: (t) => this.chatkitHeaders(t),
         threadId,
+        turn,
+        prompt: input.prompt,
+        previousHash: previous?.hash,
         token,
         signal: input.signal,
       });
@@ -206,10 +218,14 @@ export class ToktokProvider implements ChatProvider {
       }
     }
 
+    const text = chunks.join("");
+    if (input.turnHint === undefined && knownTurn && text) {
+      this.lastDirectReply = { threadId, turn, hash: Bun.hash(text.trim()) };
+    }
     return {
       provider: "talktalk",
       conversationId: threadId,
-      text: chunks.join(""),
+      text,
       sources,
       latencyMs: Date.now() - t0,
     };

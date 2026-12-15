@@ -1,10 +1,13 @@
+import type { Context } from "hono";
 import { z } from "zod";
+import { ModuValidationError } from "../core/errors.ts";
 import {
   HARNESS_TARGETS,
   MESSAGE_ROLES,
   PROVIDER_IDS,
   RESEARCH_MODES,
   type ChatMessage,
+  type ResearchMode,
 } from "../core/types.ts";
 
 export const OpenAiToolSchema = z.object({
@@ -34,12 +37,10 @@ export const OpenAiMessageSchema = z.object({
     .optional(),
 });
 
-export const ChatCompletionRequestSchema = z.object({
+const TurnOptionsSchema = z.object({
   model: z.string().optional(),
   models: z.array(z.string().min(1)).optional(),
-  messages: z.array(OpenAiMessageSchema).min(1),
   stream: z.boolean().optional(),
-  stream_options: z.object({ include_usage: z.boolean().optional() }).optional(),
   reasoning_effort: z.string().optional(),
   provider: z
     .object({
@@ -47,6 +48,14 @@ export const ChatCompletionRequestSchema = z.object({
       allow_fallbacks: z.boolean().optional(),
     })
     .optional(),
+  session_id: z.string().optional(),
+  user: z.string().optional(),
+  cwd: z.string().optional(),
+});
+
+export const ChatCompletionRequestSchema = TurnOptionsSchema.extend({
+  messages: z.array(OpenAiMessageSchema).min(1),
+  stream_options: z.object({ include_usage: z.boolean().optional() }).optional(),
   response_format: z
     .object({
       type: z.string(),
@@ -57,29 +66,69 @@ export const ChatCompletionRequestSchema = z.object({
   tools: z.array(OpenAiToolSchema).optional(),
   tool_choice: z.unknown().optional(),
   conversation_id: z.string().optional(),
-  session_id: z.string().optional(),
-  user: z.string().optional(),
-  cwd: z.string().optional(),
 });
 
-export const ResponsesRequestSchema = z.object({
-  model: z.string().optional(),
-  models: z.array(z.string().min(1)).optional(),
+export const ResponsesRequestSchema = TurnOptionsSchema.extend({
   input: z.union([z.string(), z.array(z.union([z.string(), OpenAiMessageSchema]))]),
   instructions: z.string().optional(),
   previous_response_id: z.string().optional(),
-  stream: z.boolean().optional(),
-  reasoning_effort: z.string().optional(),
-  provider: z
-    .object({
-      order: z.array(z.enum(PROVIDER_IDS)).optional(),
-      allow_fallbacks: z.boolean().optional(),
-    })
-    .optional(),
-  session_id: z.string().optional(),
-  user: z.string().optional(),
-  cwd: z.string().optional(),
 });
+
+const EFFORT_TO_MODE: Readonly<Record<string, ResearchMode>> = {
+  minimal: "speed",
+  low: "speed",
+  medium: "balanced",
+  high: "quality",
+  xhigh: "quality",
+};
+
+export function resolveTurnOptions(
+  c: Context,
+  body: z.infer<typeof ChatCompletionRequestSchema> | z.infer<typeof ResponsesRequestSchema>,
+  defaultModel: string,
+) {
+  const idemKey = c.req.header("idempotency-key")?.trim();
+  if (idemKey !== undefined && (!idemKey || body.stream || "input" in body)) {
+    throw new ModuValidationError(
+      "Use a non-empty Idempotency-Key only with non-streaming /v1/chat/completions.",
+      { field: "Idempotency-Key" },
+    );
+  }
+  const account = c.req.header("x-modutomation-account")?.trim().toLowerCase();
+  const pinnedAccount = PROVIDER_IDS.find((id) => id === account);
+  if (account !== undefined && !pinnedAccount) {
+    throw new ModuValidationError(`Invalid X-Modutomation-Account: ${account}`, {
+      field: "X-Modutomation-Account",
+    });
+  }
+  const noFallback = c.req.header("x-modutomation-no-fallback")?.trim().toLowerCase();
+  if (noFallback !== undefined && !["0", "1", "false", "true"].includes(noFallback)) {
+    throw new ModuValidationError("Invalid X-Modutomation-No-Fallback.", {
+      field: "X-Modutomation-No-Fallback",
+    });
+  }
+  const strict = noFallback === "1" || noFallback === "true";
+  return {
+    idemKey,
+    pinnedAccount,
+    turn: {
+      model: pinnedAccount ? `modu/${pinnedAccount}` : (body.model ?? defaultModel),
+      models: pinnedAccount ? undefined : body.models,
+      fallbackOrder: pinnedAccount ? undefined : body.provider?.order,
+      allowFallbacks: pinnedAccount || strict ? false : body.provider?.allow_fallbacks,
+      modeOverride: body.reasoning_effort
+        ? EFFORT_TO_MODE[body.reasoning_effort.toLowerCase()]
+        : undefined,
+      explicitSessionId:
+        body.session_id ??
+        ("conversation_id" in body ? body.conversation_id : undefined) ??
+        c.req.header("x-modu-session-id") ??
+        c.req.header("x-modu-conversation-id"),
+      cwd: body.cwd ?? c.req.header("x-modu-cwd"),
+      userKey: body.user,
+    },
+  };
+}
 
 export const AudioSpeechRequestSchema = z.object({
   input: z.string().min(1),

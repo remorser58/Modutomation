@@ -2,49 +2,51 @@ import {
   newResponseId,
   type ChatMessage,
   type ChatResult,
-  type ContextStrategy,
   type HarnessTarget,
 } from "../core/types.ts";
+import type { CompiledContext } from "./context-compiler.ts";
 import type { SessionStore } from "./store.ts";
 import { estimateTokens, hashTranscriptPrefix } from "./tokenizer.ts";
 import type { HarnessMirrorPort, SessionRecord, TurnExecuteResult, TurnRecord } from "./types.ts";
 
-export function recordExecutedTurn(options: {
+type ExecutedTurn = {
   readonly store: SessionStore;
   readonly harnessMirror: HarnessMirrorPort | undefined;
   readonly session: SessionRecord;
   readonly storedTurns: readonly TurnRecord[];
   readonly newMessages: readonly ChatMessage[];
   readonly routeRes: ChatResult;
-  readonly selectedStrategy: ContextStrategy;
-  readonly compiledPrompt: string;
+  readonly compiled: CompiledContext;
+  readonly systemPrompt: string;
   readonly cwd: string;
   readonly userKey?: string | undefined;
   readonly harnessTargetsOverride?: readonly HarnessTarget[] | undefined;
   readonly compactedUpToSeq: number | undefined;
-}): TurnExecuteResult {
-  const { store, session, routeRes, selectedStrategy } = options;
-  let prevTurnId = options.storedTurns.at(-1)?.id;
-  let lastUserTurn: TurnRecord | undefined;
+};
+
+function persistTurn(options: ExecutedTurn) {
+  const { store, session, routeRes, compiled } = options;
+  let previous = options.storedTurns.at(-1);
 
   for (const msg of options.newMessages) {
-    lastUserTurn = store.appendTurn({
+    previous = store.appendTurn({
       sessionId: session.id,
-      parentTurnId: prevTurnId,
+      parentTurnId: previous?.id,
+      seq: (previous?.seq ?? 0) + 1,
       role: msg.role,
       content: msg.content,
       toolCalls: msg.toolCalls,
       toolCallId: msg.toolCallId,
       toolName: msg.toolName,
     });
-    prevTurnId = lastUserTurn.id;
   }
 
-  const inputTokens = estimateTokens(options.compiledPrompt);
+  const inputTokens = compiled.estimatedTokens;
   const outputTokens = estimateTokens(routeRes.text);
   const assistantTurn = store.appendTurn({
     sessionId: session.id,
-    parentTurnId: prevTurnId,
+    parentTurnId: previous?.id,
+    seq: (previous?.seq ?? 0) + 1,
     role: "assistant",
     content: routeRes.text,
     provider: routeRes.provider,
@@ -53,24 +55,24 @@ export function recordExecutedTurn(options: {
     inputTokens,
     outputTokens,
     latencyMs: routeRes.latencyMs,
-    contextStrategy: selectedStrategy,
+    contextStrategy: compiled.strategy,
   });
 
-  const userTurn = lastUserTurn ?? assistantTurn;
+  const userTurn = options.newMessages.length > 0 && previous ? previous : assistantTurn;
   store.updateSessionMeta({
     id: session.id,
+    systemPrompt: options.systemPrompt,
     activeProvider: routeRes.provider,
     activeModel: routeRes.model,
   });
 
   if (routeRes.conversationId) {
-    const prevBind = store.links.getBinding(session.id, routeRes.provider);
     store.links.upsertBinding({
       sessionId: session.id,
       provider: routeRes.provider,
       upstreamConvId: routeRes.conversationId,
       syncedSeq: assistantTurn.seq,
-      turnCount: (prevBind?.turnCount ?? 0) + 1,
+      turnCount: compiled.turnHint,
     });
   }
 
@@ -87,6 +89,14 @@ export function recordExecutedTurn(options: {
   store.links.saveResponseLink(responseId, session.id, assistantTurn.id);
 
   const usage = { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens };
+  return { responseId, userTurn, assistantTurn, usage };
+}
+
+export function recordExecutedTurn(options: ExecutedTurn): TurnExecuteResult {
+  const { store, session, routeRes, compiled } = options;
+  const persist = store.getDatabase().transaction(persistTurn);
+  const { responseId, userTurn, assistantTurn, usage } = persist.immediate(options);
+
   const latestUserText =
     options.newMessages
       .filter((m) => m.role === "user")
@@ -105,7 +115,7 @@ export function recordExecutedTurn(options: {
       model: routeRes.model,
       usage,
       sources: routeRes.sources,
-      contextStrategy: selectedStrategy,
+      contextStrategy: compiled.strategy,
       latencyMs: routeRes.latencyMs,
       fallbackUsed: routeRes.fallbackUsed,
       timestampIso: assistantTurn.createdAt,
@@ -120,7 +130,7 @@ export function recordExecutedTurn(options: {
     provider: routeRes.provider,
     model: routeRes.model,
     upstreamConvId: routeRes.conversationId,
-    contextStrategy: selectedStrategy,
+    contextStrategy: compiled.strategy,
     fallbackUsed: routeRes.fallbackUsed,
     latencyMs: routeRes.latencyMs,
     sources: routeRes.sources,

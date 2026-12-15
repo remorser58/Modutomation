@@ -1,6 +1,12 @@
 import { join } from "node:path";
-import { loadConfig, resolveConfigDir, type ModuConfig } from "./core/config.ts";
+import {
+  loadConfig,
+  resolveConfigDir,
+  resolveGatewayApiKey,
+  type ModuConfig,
+} from "./core/config.ts";
 import type { HarnessTarget } from "./core/types.ts";
+import { GatewayIdempotencyStore } from "./gateway/idempotency.ts";
 import { HarnessMirrorService } from "./harness/registry.ts";
 import { AdotProvider } from "./providers/adot.ts";
 import { CircuitBreaker } from "./providers/circuit-breaker.ts";
@@ -19,6 +25,7 @@ export type ModuRuntime = {
   readonly breaker: CircuitBreaker;
   readonly router: ProviderRouter;
   readonly store: SessionStore;
+  readonly idempotency: GatewayIdempotencyStore;
   readonly harnessMirror: HarnessMirrorService;
   readonly manager: SessionManager;
   readonly close: () => void;
@@ -43,7 +50,12 @@ export function createModuRuntime(options?: {
     env: options?.env,
     homeDir: options?.homeDir,
   });
-  const config = loadConfig(configDir);
+  const loadedConfig = loadConfig(configDir);
+  const resolvedApiKey = resolveGatewayApiKey(configDir, loadedConfig, options?.env);
+  const config: ModuConfig =
+    resolvedApiKey === loadedConfig.apiKey
+      ? loadedConfig
+      : { ...loadedConfig, apiKey: resolvedApiKey };
 
   const adot = new AdotProvider({
     baseUrl: options?.adotBaseUrl,
@@ -72,6 +84,7 @@ export function createModuRuntime(options?: {
   });
 
   const store = new SessionStore(options?.dbPath ?? join(configDir, "modutomation.sqlite"));
+  const idempotency = new GatewayIdempotencyStore(store.getDatabase());
   const harnessMirror = new HarnessMirrorService({
     store,
     config,
@@ -100,6 +113,7 @@ export function createModuRuntime(options?: {
     breaker,
     router,
     store,
+    idempotency,
     harnessMirror,
     manager,
     close: (): void => {

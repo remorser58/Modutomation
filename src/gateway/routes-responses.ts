@@ -1,17 +1,14 @@
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { ModuValidationError } from "../core/errors.ts";
-import { generateUuidV7, type ChatMessage, type ResearchMode } from "../core/types.ts";
+import { generateUuidV7, type ChatMessage } from "../core/types.ts";
 import type { ModuRuntime } from "../runtime.ts";
-import { extractMessageText, ResponsesRequestSchema, toCoreMessages } from "./schemas.ts";
-
-const EFFORT_TO_MODE: Readonly<Record<string, ResearchMode>> = {
-  minimal: "speed",
-  low: "speed",
-  medium: "balanced",
-  high: "quality",
-  xhigh: "quality",
-};
+import {
+  extractMessageText,
+  resolveTurnOptions,
+  ResponsesRequestSchema,
+  toCoreMessages,
+} from "./schemas.ts";
 
 function normalizeResponsesInput(
   rawInput:
@@ -50,27 +47,21 @@ export function registerResponsesRoute(app: Hono, runtime: ModuRuntime): void {
       throw new ModuValidationError("'input' must not be empty.", { field: "input" });
     }
 
-    const modeOverride = body.reasoning_effort
-      ? EFFORT_TO_MODE[body.reasoning_effort.toLowerCase()]
-      : undefined;
-    const reqModel = body.model ?? runtime.config.defaultModel;
+    const { turn, pinnedAccount } = resolveTurnOptions(c, body, runtime.config.defaultModel);
+    if (pinnedAccount) {
+      c.header("X-Modutomation-Account", pinnedAccount);
+    }
+    const input = {
+      ...turn,
+      messages,
+      previousResponseId: body.previous_response_id,
+      signal: c.req.raw.signal,
+    };
     const msgId = `msg_${generateUuidV7().replaceAll("-", "").slice(0, 24)}`;
     const createdAt = Math.floor(Date.now() / 1000);
 
     if (!body.stream) {
-      const res = await runtime.manager.executeTurn({
-        messages,
-        explicitSessionId: body.session_id ?? c.req.header("x-modu-session-id"),
-        previousResponseId: body.previous_response_id,
-        model: body.model,
-        models: body.models,
-        fallbackOrder: body.provider?.order,
-        allowFallbacks: body.provider?.allow_fallbacks,
-        modeOverride,
-        cwd: body.cwd ?? c.req.header("x-modu-cwd"),
-        userKey: body.user,
-        signal: c.req.raw.signal,
-      });
+      const res = await runtime.manager.executeTurn(input);
 
       c.header("X-Modu-Session-Id", res.session.id);
       c.header("X-Modu-Provider", res.provider);
@@ -81,7 +72,7 @@ export function registerResponsesRoute(app: Hono, runtime: ModuRuntime): void {
         object: "response",
         created_at: createdAt,
         status: "completed",
-        model: reqModel,
+        model: turn.model,
         session_id: res.session.id,
         output_text: res.assistantTurn.content,
         output: [
@@ -104,17 +95,7 @@ export function registerResponsesRoute(app: Hono, runtime: ModuRuntime): void {
     return streamSSE(c, async (stream) => {
       const pending: Promise<void>[] = [];
       const res = await runtime.manager.executeTurn({
-        messages,
-        explicitSessionId: body.session_id ?? c.req.header("x-modu-session-id"),
-        previousResponseId: body.previous_response_id,
-        model: body.model,
-        models: body.models,
-        fallbackOrder: body.provider?.order,
-        allowFallbacks: body.provider?.allow_fallbacks,
-        modeOverride,
-        cwd: body.cwd ?? c.req.header("x-modu-cwd"),
-        userKey: body.user,
-        signal: c.req.raw.signal,
+        ...input,
         onDelta: (chunk) => {
           pending.push(
             stream.writeSSE({
@@ -134,7 +115,7 @@ export function registerResponsesRoute(app: Hono, runtime: ModuRuntime): void {
             object: "response",
             created_at: createdAt,
             status: "completed",
-            model: reqModel,
+            model: turn.model,
             session_id: res.session.id,
             output_text: res.assistantTurn.content,
             output: [

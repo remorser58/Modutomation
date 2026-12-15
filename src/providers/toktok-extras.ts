@@ -47,11 +47,18 @@ export async function createToktokThread(options: {
   throw new ModuProviderError({ provider: "talktalk", message: "톡톡박사 스레드 생성 실패" });
 }
 
+function hasRole(item: unknown, role: string): item is Record<string, unknown> {
+  return isRecord(item) && typeof item["role"] === "string" && item["role"].toLowerCase() === role;
+}
+
 export async function fetchToktokLatestAssistant(options: {
   readonly chatkitHttp: HttpClient;
   readonly chatkitUrl: string;
   readonly makeHeaders: (token: string) => Record<string, string>;
   readonly threadId: ProviderConvId;
+  readonly turn: number;
+  readonly prompt: string;
+  readonly previousHash: number | bigint | undefined;
   readonly token: string;
   readonly signal?: AbortSignal | undefined;
 }): Promise<string> {
@@ -73,19 +80,33 @@ export async function fetchToktokLatestAssistant(options: {
       : Array.isArray(raw)
         ? raw
         : [];
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      const msg = items[i];
-      if (!isRecord(msg)) {
-        continue;
-      }
-      const role = typeof msg["role"] === "string" ? msg["role"].toLowerCase() : "";
-      if (role === "assistant") {
-        const text = extractToktokText(msg["content"] ?? msg["text"]);
-        if (text) {
-          return text;
-        }
-      }
+    const latest = items.at(-1);
+    if (!hasRole(latest, "assistant")) {
+      return "";
     }
+    const text = extractToktokText(latest["content"] ?? latest["text"]);
+    if (!text.trim()) {
+      return "";
+    }
+    if (options.turn === 1) {
+      return text;
+    }
+    if (items.length === 1) {
+      return options.previousHash !== undefined && Bun.hash(text.trim()) !== options.previousHash
+        ? text
+        : "";
+    }
+    // A repeated prompt can match an older turn in a delayed history snapshot.
+    const question = items.at(-2);
+    if (
+      !hasRole(question, "user") ||
+      extractToktokText(question["content"] ?? question["text"]) !== options.prompt ||
+      items.filter((item) => hasRole(item, "user")).length !== options.turn ||
+      items.filter((item) => hasRole(item, "assistant")).length !== options.turn
+    ) {
+      return "";
+    }
+    return text;
   } catch (err) {
     if (
       err instanceof ModuHttpError ||
@@ -96,5 +117,4 @@ export async function fetchToktokLatestAssistant(options: {
     }
     throw err;
   }
-  return "";
 }

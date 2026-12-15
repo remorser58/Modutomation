@@ -1,8 +1,11 @@
-import { parseArgs } from "node:util";
 import { ModuValidationError } from "../core/errors.ts";
 import { HARNESS_TARGETS } from "../core/types.ts";
 import { importHarnessIntoStore, parseHarnessSessionFile } from "../harness/importer.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { parseCliArgs } from "./args.ts";
+import { requireRegularFile } from "./input.ts";
+
+const jsonOption = { json: { type: "boolean" } } as const;
 
 export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[]): void {
   const sub = argv[0] ?? "list";
@@ -10,6 +13,7 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
 
   switch (sub) {
     case "list": {
+      parseCliArgs({ args: rest, options: {} });
       const sessions = runtime.store.listSessions(30);
       if (sessions.length === 0) {
         process.stdout.write("저장된 세션이 없습니다.\n");
@@ -23,7 +27,8 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
       return;
     }
     case "show": {
-      const id = rest[0]?.trim();
+      const { positionals } = parseCliArgs({ args: rest, options: jsonOption, positionals: 1 });
+      const id = positionals[0]?.trim();
       if (!id) {
         throw new ModuValidationError("조회할 세션 ID를 지정하세요.", { field: "session_id" });
       }
@@ -36,27 +41,26 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
       return;
     }
     case "branch": {
-      const parsed = parseArgs({
-        args: [...rest],
+      const parsed = parseCliArgs({
+        args: rest,
         options: { from: { type: "string" }, title: { type: "string" } },
-        allowPositionals: true,
-        strict: false,
+        positionals: 1,
       });
       const id = parsed.positionals[0]?.trim();
       if (!id) {
         throw new ModuValidationError("분기할 원본 세션 ID를 지정하세요.", { field: "session_id" });
       }
-      const fromSeq =
-        typeof parsed.values.from === "string" ? Number(parsed.values.from) : undefined;
-      const branch = runtime.manager.branchSession(id, {
-        fromSeq: fromSeq !== undefined && Number.isFinite(fromSeq) ? fromSeq : undefined,
-        title: typeof parsed.values.title === "string" ? parsed.values.title : undefined,
-      });
+      const fromSeq = parsed.values.from === undefined ? undefined : Number(parsed.values.from);
+      if (fromSeq !== undefined && (!Number.isSafeInteger(fromSeq) || fromSeq < 0)) {
+        throw new ModuValidationError("--from 값은 0 이상의 정수여야 합니다.", { field: "from" });
+      }
+      const branch = runtime.manager.branchSession(id, { fromSeq, title: parsed.values.title });
       process.stdout.write(`Branched session: ${branch.id} (${branch.title})\n`);
       return;
     }
     case "compact": {
-      const id = rest[0]?.trim();
+      const { positionals } = parseCliArgs({ args: rest, options: jsonOption, positionals: 1 });
+      const id = positionals[0]?.trim();
       if (!id) {
         throw new ModuValidationError("압축할 세션 ID를 지정하세요.", { field: "session_id" });
       }
@@ -65,7 +69,12 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
       return;
     }
     case "search": {
-      const query = rest.join(" ").trim();
+      const { positionals } = parseCliArgs({
+        args: rest,
+        options: jsonOption,
+        positionals: "many",
+      });
+      const query = positionals.join(" ").trim();
       if (!query) {
         throw new ModuValidationError("검색어를 입력하세요.", { field: "query" });
       }
@@ -74,8 +83,9 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
       return;
     }
     case "import": {
-      const platformRaw = rest[0]?.trim();
-      const filePath = rest[1]?.trim();
+      const { positionals } = parseCliArgs({ args: rest, options: {}, positionals: 2 });
+      const platformRaw = positionals[0]?.trim();
+      const filePath = positionals[1]?.trim();
       const platform = HARNESS_TARGETS.find((t) => t === platformRaw);
       if (!platform || !filePath) {
         throw new ModuValidationError(
@@ -83,6 +93,7 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
           { field: "platform" },
         );
       }
+      requireRegularFile(filePath);
       const parsed = parseHarnessSessionFile(platform, filePath);
       const session = importHarnessIntoStore({
         store: runtime.store,
@@ -94,6 +105,7 @@ export function runSessionCommand(runtime: ModuRuntime, argv: readonly string[])
       return;
     }
     case "harness-status": {
+      parseCliArgs({ args: rest, options: jsonOption });
       const status = runtime.harnessMirror.getDetectedStatus();
       const links = runtime.store.links.listHarnessLinks().slice(0, 20);
       process.stdout.write(`${JSON.stringify({ ...status, recentLinks: links }, null, 2)}\n`);

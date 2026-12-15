@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { ModuHttpError, ModuProviderError } from "../core/errors.ts";
+import { ModuHttpError } from "../core/errors.ts";
 import { createHttpClient, type HttpClient } from "../http/client.ts";
 import { CookieJar } from "../http/cookie-jar.ts";
 import { parseSseStream } from "../http/sse.ts";
@@ -124,39 +124,27 @@ export class EeumProvider implements ChatProvider {
     };
     const url = `${this.baseUrl}/ai/moai/stream?profile=${EEUM_PROFILE}`;
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; ; attempt += 1) {
+      input.signal?.throwIfAborted();
       try {
         return await this.http.requestStream({
           url,
           method: "POST",
+          followRedirects: false,
           headers: this.headers("text/event-stream", true),
           json: payload,
           signal: input.signal,
         });
       } catch (err) {
-        if (err instanceof ModuHttpError) {
-          if (
-            (err.status === 429 ||
-              err.status === 502 ||
-              err.status === 503 ||
-              err.status === 504) &&
-            attempt < 2
-          ) {
-            const delaySec = parseRetryDelaySec(err.bodyText);
-            input.onStatus?.(`이음큐브 혼잡 (HTTP ${err.status}) - ${delaySec}초 후 재시도`);
-            await this.sleepFn(delaySec * 1000);
-            continue;
-          }
+        // A timeout or gateway failure can follow a successful prompt delivery.
+        if (!(err instanceof ModuHttpError) || err.status !== 429 || attempt >= 2) {
           throw mapProviderError({ provider: "eeum", label: "이음큐브", err });
         }
-        if (attempt < 2 && !input.signal?.aborted) {
-          await this.sleepFn(1500);
-          continue;
-        }
-        throw mapProviderError({ provider: "eeum", label: "이음큐브", err });
+        const delaySec = parseRetryDelaySec(err.bodyText);
+        input.onStatus?.(`이음큐브 혼잡 (HTTP 429) - ${delaySec}초 후 재시도`);
+        await this.sleepFn(delaySec * 1000);
       }
     }
-    throw new ModuProviderError({ provider: "eeum", message: "이음큐브 재시도 한도 초과" });
   }
 
   async chat(input: ProviderChatInput): Promise<ProviderChatOutput> {

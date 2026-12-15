@@ -268,7 +268,59 @@ body {
   overflow-x: auto;
   white-space: pre-wrap;
 }
+#unlock {
+  width: min(390px, calc(100vw - 32px));
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 24px;
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+#unlock::backdrop {
+  background: rgba(7, 11, 18, 0.78);
+}
+#unlock h2,
+#unlock p {
+  margin: 0;
+}
+#unlock h2 {
+  font-size: 19px;
+}
+#unlock p {
+  margin-bottom: 6px;
+  color: #bcc6d0;
+}
+#unlock-error {
+  color: #ffaca4;
+}
+#unlock-error:empty {
+  display: none;
+}
+#gateway-key {
+  font-size: 16px;
+}
+#unlock-submit {
+  margin-top: 6px;
+  padding: 11px;
+}
 @media (max-width: 820px) {
+  .main {
+    min-height: 80dvh;
+  }
+  .tabs,
+  .row-form {
+    flex-wrap: wrap;
+  }
+  .sidebar {
+    max-height: 36dvh;
+  }
+  .msg,
+  .mono {
+    overflow-wrap: anywhere;
+  }
   .layout {
     grid-template-columns: 1fr;
     height: auto;

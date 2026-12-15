@@ -20,6 +20,7 @@ export const ModuConfigSchema = z
     defaultVoice: z.string().min(1).default("mina"),
     timeoutMs: z.number().int().min(5_000).max(300_000).default(90_000),
     apiKey: z.string().default(""),
+    apiKeyFile: z.string().default(""),
     host: z.string().min(1).default("127.0.0.1"),
     port: z.number().int().min(1).max(65_535).default(8790),
     harnessTargets: z
@@ -115,4 +116,38 @@ export function saveConfig(configDir: string, updates: Partial<ModuConfig>): Mod
   const configPath = join(configDir, "config.json");
   atomicWriteText(configPath, `${JSON.stringify(merged, null, 2)}\n`, 0o600);
   return merged;
+}
+
+export function resolveGatewayApiKey(
+  configDir: string,
+  config: ModuConfig,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const fromEnv = env["MODUTOMATION_API_KEY"]?.trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  const fromConfig = config.apiKey.trim();
+  if (fromConfig) {
+    return fromConfig;
+  }
+  const keyFileCandidates = [
+    env["MODUTOMATION_API_KEY_FILE"]?.trim(),
+    config.apiKeyFile.trim(),
+    join(configDir, "owner.key"),
+  ];
+  for (const candidate of keyFileCandidates) {
+    if (!candidate || !existsSync(candidate)) {
+      continue;
+    }
+    try {
+      const token = readFileSync(candidate, "utf8").trim();
+      if (token) {
+        return token;
+      }
+    } catch {
+      // no-excuse-ok: catch (unreadable key file skipped in favor of next source)
+    }
+  }
+  return "";
 }
