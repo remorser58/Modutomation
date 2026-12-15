@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Modutomation Studio - 모두의 AI 통합 2api &amp; MCP</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-badge">M</div>
+          <div>
+            <h1>Modutomation</h1>
+            <p class="muted">모두의 AI 2api · MCP · Harness</p>
+          </div>
+        </div>
+        <button id="new-session-btn" class="btn primary full">+ 새 세션 시작</button>
+        <div class="sidebar-section">
+          <div class="section-label">세션 히스토리</div>
+          <input
+            id="session-search"
+            class="input"
+            type="search"
+            placeholder="세션 검색 (FTS5)..."
+          />
+          <div id="session-list" class="session-list"></div>
+        </div>
+        <div class="sidebar-section">
+          <div class="section-label">연결된 하네스</div>
+          <div id="harness-pills" class="pill-wrap"></div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <div class="tabs">
+            <button class="tab active" data-tab="chat">채팅 &amp; 컨텍스트</button>
+            <button class="tab" data-tab="compare">3사 비교</button>
+            <button class="tab" data-tab="tts">음성 &amp; 트렌드</button>
+            <button class="tab" data-tab="connect">인증 &amp; MCP 연결</button>
+          </div>
+          <div id="health-bar" class="health-bar"></div>
+        </header>
+
+        <section id="tab-chat" class="panel active">
+          <div class="toolbar">
+            <select id="model-select" class="input"></select>
+            <span id="context-badge" class="badge">strategy: -</span>
+            <span id="session-id-label" class="muted mono"></span>
+            <button id="branch-btn" class="btn">분기</button>
+            <button id="compact-btn" class="btn">압축</button>
+          </div>
+          <div id="chat-log" class="chat-log"></div>
+          <form id="chat-form" class="chat-form">
+            <textarea
+              id="chat-input"
+              class="input"
+              rows="3"
+              placeholder="질문을 입력하세요... (Shift+Enter 줄바꿈, Enter 전송)"
+            ></textarea>
+            <button class="btn primary" type="submit">전송</button>
+          </form>
+        </section>
+
+        <section id="tab-compare" class="panel">
+          <form id="compare-form" class="row-form">
+            <input
+              id="compare-input"
+              class="input"
+              type="text"
+              placeholder="3사 동시 비교할 질문 입력..."
+            />
+            <select id="compare-mode" class="input compact">
+              <option value="auto">auto</option>
+              <option value="speed">speed</option>
+              <option value="balanced">balanced</option>
+              <option value="quality">quality</option>
+            </select>
+            <button class="btn primary" type="submit">비교 실행</button>
+          </form>
+          <div id="compare-grid" class="compare-grid"></div>
+        </section>
+
+        <section id="tab-tts" class="panel">
+          <div class="split-grid">
+            <div class="card">
+              <h2>무료 한국어 NC 바르코 TTS</h2>
+              <form id="tts-form" class="stack">
+                <select id="tts-voice" class="input">
+                  <option value="mina">mina (여성, 청년, 부드러운)</option>
+                  <option value="marceline">marceline (여성, 청년, 차분한)</option>
+                  <option value="leila">leila (여성, 중년, 차분한)</option>
+                  <option value="lucas">lucas (남성, 청년, 부드러운)</option>
+                  <option value="mathias">mathias (남성, 중년, 부드러운)</option>
+                </select>
+                <textarea
+                  id="tts-text"
+                  class="input"
+                  rows="4"
+                  placeholder="음성으로 합성할 한국어 문장을 입력하세요..."
+                ></textarea>
+                <button class="btn primary" type="submit">MP3 생성</button>
+              </form>
+              <audio id="tts-audio" controls class="audio-player"></audio>
+            </div>
+            <div class="card">
+              <div class="row-between">
+                <h2>다음 실시간 트렌드</h2>
+                <button id="refresh-trends" class="btn">새로고침</button>
+              </div>
+              <ol id="trends-list" class="trends-list"></ol>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-connect" class="panel">
+          <div class="split-grid">
+            <div class="card">
+              <h2>쿠키 연동 (Copy as cURL)</h2>
+              <form id="auth-form" class="stack">
+                <select id="auth-provider" class="input">
+                  <option value="talktalk">카카오 톡톡박사 (talktalk)</option>
+                  <option value="adot">SKT 에이닷올 (adot)</option>
+                  <option value="eeum">다음 이음큐브 (eeum)</option>
+                </select>
+                <textarea
+                  id="auth-raw"
+                  class="input mono"
+                  rows="5"
+                  placeholder="브라우저 DevTools에서 복사한 cURL 또는 cookie 문자열 붙여넣기..."
+                ></textarea>
+                <button class="btn primary" type="submit">쿠키 저장</button>
+                <div id="auth-msg" class="muted"></div>
+              </form>
+            </div>
+            <div class="card">
+              <h2>2api &amp; MCP 연동 정보</h2>
+              <pre id="connect-snippet" class="code-box"></pre>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="/assets/app.js"></script>
+  </body>
+</html>
