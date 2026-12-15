@@ -29,7 +29,7 @@ function classifyError(err: unknown): {
         idemState: "failed",
       };
     }
-    if (err.isQuotaExceeded || err.status === 429 || err.status === 403) {
+    if (err.status === 429 || err.status === 403) {
       return {
         status: 429,
         code: err.isQuotaExceeded ? "quota_exhausted" : "provider_cooldown",

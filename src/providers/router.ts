@@ -111,7 +111,7 @@ export class ProviderRouter {
     }
   }
 
-  async executeRoute(input: RouteExecuteInput): Promise<ChatResult> {
+  async executeRoute(input: RouteExecuteInput, expiredProvider?: ProviderId): Promise<ChatResult> {
     input.signal?.throwIfAborted();
     const allowFallbacks = input.allowFallbacks ?? true;
     if (allowFallbacks && input.models && input.models.length > 0) {
@@ -157,7 +157,14 @@ export class ProviderRouter {
       });
     }
 
-    const rawTargets = this.expandResolution(res, input.fallbackOrder, input.modeOverride);
+    // A strict retry keeps the original mode and model even if provider health changed.
+    const rawTargets = this.expandResolution(
+      !allowFallbacks && expiredProvider
+        ? { ...res, kind: "provider", provider: expiredProvider }
+        : res,
+      input.fallbackOrder,
+      input.modeOverride,
+    );
     const targets = allowFallbacks ? rawTargets : rawTargets.slice(0, 1);
     const expanded =
       res.kind === "provider" &&

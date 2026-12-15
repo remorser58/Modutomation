@@ -200,7 +200,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
 
   it("runs subprocess CLI offline commands (non-TTY help, status --json, auth init-key, bad file exit code 2)", () => {
     const helpRes = Bun.spawnSync(["bun", "src/cli.ts"], {
-      cwd: "/Users/r3m0r5e/CodeProjects/Modutomation",
+      cwd: join(import.meta.dir, ".."),
       stdin: new Uint8Array(),
     });
     expect(helpRes.exitCode).toBe(0);
@@ -208,7 +208,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
 
     const keyRes = Bun.spawnSync(
       ["bun", "src/cli.ts", "--config-dir", tempDir, "auth", "init-key", "--json"],
-      { cwd: "/Users/r3m0r5e/CodeProjects/Modutomation" },
+      { cwd: join(import.meta.dir, "..") },
     );
     expect(keyRes.exitCode).toBe(0);
     expect(existsSync(join(tempDir, "owner.key"))).toBe(true);
@@ -225,7 +225,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
         "--json",
         "hi",
       ],
-      { cwd: "/Users/r3m0r5e/CodeProjects/Modutomation" },
+      { cwd: join(import.meta.dir, "..") },
     );
     expect(badFileRes.exitCode).toBe(EXIT_CODE.USAGE);
   });

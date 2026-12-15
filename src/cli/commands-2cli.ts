@@ -1,8 +1,11 @@
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
   fchmodSync,
   fstatSync,
+  fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -15,6 +18,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ModuValidationError } from "../core/errors.ts";
+import { PROVIDER_IDS } from "../core/types.ts";
 import { MODUTOMATION_VERSION } from "../index.ts";
 import type { ModuRuntime } from "../runtime.ts";
 import { parseCliArgs } from "./args.ts";
@@ -32,27 +36,36 @@ export async function runStatusCommand(
     args: argv,
     options: { json: { type: "boolean", default: false } },
   });
-  const statuses = await runtime.router.getAllAuthStatuses();
   const stats = runtime.router.getStats();
+  const metricsAvailable = Object.values(stats).some((metric) => metric.requests > 0);
   const harnesses = runtime.harnessMirror.getDetectedStatus();
-  const sessionsCount = runtime.store.listSessions(500).length;
+  const sessionsCount = runtime.store.countSessions();
+  const signedIn = {
+    adot: runtime.adot.isLoggedIn(),
+    eeum: runtime.eeum.isLoggedIn(),
+    talktalk: runtime.talktalk.hasAuth(),
+  };
 
-  const providers = statuses.map((st) => {
-    const metric = stats[st.provider];
+  const providers = PROVIDER_IDS.map((id) => {
+    const metric = stats[id];
+    const authenticated = signedIn[id];
     const state =
-      st.provider === "talktalk" && !st.authenticated
+      id === "talktalk" && !authenticated
         ? "login_required"
-        : metric.cooldownRemainingSec > 0
-          ? "cooldown"
-          : "ready";
+        : !metricsAvailable
+          ? "unknown"
+          : metric.cooldownRemainingSec > 0
+            ? "cooldown"
+            : "ready";
     return {
-      id: st.provider,
+      id,
       state,
-      authenticated: st.authenticated,
-      anonymous: st.anonymous,
-      cooldown_remaining_sec: metric.cooldownRemainingSec,
-      requests: metric.requests,
-      failures: metric.failures,
+      authenticated,
+      anonymous: id !== "talktalk" && !authenticated,
+      metrics_available: metricsAvailable,
+      cooldown_remaining_sec: metricsAvailable ? metric.cooldownRemainingSec : null,
+      requests: metricsAvailable ? metric.requests : null,
+      failures: metricsAvailable ? metric.failures : null,
     };
   });
 
@@ -62,6 +75,7 @@ export async function runStatusCommand(
     version: MODUTOMATION_VERSION,
     configDir: runtime.configDir,
     defaultModel: runtime.config.defaultModel,
+    metricsAvailable,
     sessionsCount,
     providers,
     harnesses,
@@ -76,8 +90,9 @@ export async function runStatusCommand(
     `Modutomation v${MODUTOMATION_VERSION} (config: ${runtime.configDir}, sessions: ${sessionsCount})\n`,
   );
   for (const p of providers) {
+    const cooldown = p.metrics_available ? `${p.cooldown_remaining_sec}s` : "unavailable";
     process.stdout.write(
-      `  - ${p.id.padEnd(8, " ")} | ${p.state.padEnd(14, " ")} | auth=${p.authenticated ? "yes" : p.anonymous ? "anon" : "no"} | cooldown=${p.cooldown_remaining_sec}s\n`,
+      `  - ${p.id.padEnd(8, " ")} | ${p.state.padEnd(14, " ")} | auth=${p.authenticated ? "yes" : p.anonymous ? "anon" : "no"} | cooldown=${cooldown}\n`,
     );
   }
 }
@@ -142,6 +157,40 @@ export async function runCmdCommand(runtime: ModuRuntime, argv: readonly string[
   }
 }
 
+function publishNewShim(binDir: string, name: string, target: string, shim: Buffer): void {
+  const tmpPath = join(binDir, `.${name}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  const fd = openSync(tmpPath, "wx", 0o600);
+  let open = true;
+  try {
+    writeFileSync(fd, shim);
+    fsyncSync(fd);
+    fchmodSync(fd, 0o755);
+    closeSync(fd);
+    open = false;
+    try {
+      linkSync(tmpPath, target);
+    } catch (err) {
+      if (typeof err === "object" && err !== null && "code" in err && err.code === "EEXIST") {
+        throw new ModuValidationError(`실행 파일이 변경되었습니다: ${target}`, { cause: err });
+      }
+      throw err;
+    }
+  } finally {
+    if (open) {
+      try {
+        closeSync(fd);
+      } catch {
+        // no-excuse-ok: catch (preserve publication error when closing temp fails)
+      }
+    }
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // no-excuse-ok: catch (leftover temp shim does not block future installs)
+    }
+  }
+}
+
 export function runInstallCliCommand(argv: readonly string[]): void {
   const parsed = parseCliArgs({
     args: argv,
@@ -174,7 +223,7 @@ export function runInstallCliCommand(argv: readonly string[]): void {
         field: "bin-dir",
       });
     }
-    return { target, existing };
+    return { name, target, existing };
   });
   const touched: string[] = [];
 
@@ -199,14 +248,13 @@ export function runInstallCliCommand(argv: readonly string[]): void {
   }
 
   mkdirSync(binDir, { recursive: true, mode: 0o755 });
-  for (const { target, existing } of targets) {
-    if (!existing || !(existing.mode & 0o100)) {
-      const flags = existing ? constants.O_RDONLY | constants.O_NOFOLLOW : "wx";
-      const fd = openSync(target, flags, 0o600);
+  for (const { name, target, existing } of targets) {
+    if (!existing) {
+      publishNewShim(binDir, name, target, shim);
+    } else if (!(existing.mode & 0o100)) {
+      const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW, 0o600);
       try {
-        if (!existing) {
-          writeFileSync(fd, shim);
-        } else if (fstatSync(fd).ino !== existing.ino) {
+        if (fstatSync(fd).ino !== existing.ino) {
           throw new ModuValidationError(`실행 파일이 변경되었습니다: ${target}`);
         }
         fchmodSync(fd, 0o755);

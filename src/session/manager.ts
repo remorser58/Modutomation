@@ -1,3 +1,7 @@
+import { Database, SQLiteError } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { ModuConfig } from "../core/config.ts";
 import { ModuProviderError, ModuSessionError } from "../core/errors.ts";
 import {
@@ -44,6 +48,38 @@ export type ExecuteTurnInput = {
   readonly onStatus?: ((status: string) => void) | undefined;
   readonly signal?: AbortSignal | undefined;
 };
+
+export class SessionBusyError extends ModuSessionError {
+  constructor(sessionId: string) {
+    super("다른 프로세스에서 이 세션을 사용 중입니다. 잠시 후 다시 시도하세요.", { sessionId });
+    this.name = "SessionBusyError";
+  }
+}
+
+function acquireTurnLock(db: Database, sessionId: SessionId): Database | undefined {
+  const path = db
+    .query<{ file: string }, []>("SELECT file FROM pragma_database_list WHERE name = 'main'")
+    .get()?.file;
+  if (!path) {
+    return undefined; // In-memory stores are private to their connection.
+  }
+
+  // Keep the empty file in place. Unlinking it could give two writers different inodes.
+  const dir = `${path}.turn-locks`;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const key = createHash("sha256").update(sessionId).digest("hex");
+  const lock = new Database(join(dir, key));
+  try {
+    lock.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;");
+    return lock;
+  } catch (err) {
+    lock.close();
+    if (err instanceof SQLiteError && err.code === "SQLITE_BUSY") {
+      throw new SessionBusyError(sessionId);
+    }
+    throw err;
+  }
+}
 
 export class SessionManager {
   readonly store: SessionStore;
@@ -138,7 +174,7 @@ export class SessionManager {
     const { systemPrompt, conversation } = splitSystemAndConversation(input.messages);
     const prevResp = input.previousResponseId ? asResponseId(input.previousResponseId) : undefined;
 
-    const session = resolveOrCreateSession({
+    const options = {
       store: this.store,
       explicitSessionId: input.explicitSessionId,
       previousResponseId: prevResp,
@@ -147,24 +183,38 @@ export class SessionManager {
       userKey: input.userKey,
       cwd,
       title: input.title,
-    });
+    };
 
-    // Each session needs the prior commit before compiling its next prompt.
-    const previous = this.pendingTurns.get(session.id);
-    const { promise, resolve } = Promise.withResolvers<void>();
-    this.pendingTurns.set(session.id, promise);
+    // Resolve and claim the same snapshot. Only the per-session lock spans dispatch.
+    const db = this.store.getDatabase();
+    let lock: Database | undefined;
+    const claim = db.transaction(() => {
+      const session = resolveOrCreateSession(options);
+      const previous = this.pendingTurns.get(session.id);
+      if (!previous) {
+        lock = acquireTurnLock(db, session.id);
+      }
+      return { session, previous };
+    });
     try {
-      if (previous) {
-        await previous;
+      let turn = claim.immediate();
+      while (turn.previous) {
+        await turn.previous;
         input.signal?.throwIfAborted();
+        // A prior commit may have turned this transcript's prefix into a branch.
+        turn = claim.immediate();
       }
-      const current = previous ? (this.store.getSession(session.id) ?? session) : session;
-      return await this.executeSessionTurn(input, current, conversation, systemPrompt, cwd);
-    } finally {
-      resolve();
-      if (this.pendingTurns.get(session.id) === promise) {
+      const { session } = turn;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      this.pendingTurns.set(session.id, promise);
+      try {
+        return await this.executeSessionTurn(input, session, conversation, systemPrompt, cwd);
+      } finally {
         this.pendingTurns.delete(session.id);
+        resolve();
       }
+    } finally {
+      lock?.close();
     }
   }
 
@@ -184,12 +234,10 @@ export class SessionManager {
 
     const contexts = new Map<ProviderId, CompiledContext>();
     const prepareAttempt = (provider: ProviderId): CompiledContext => {
-      const cached = contexts.get(provider);
-      if (cached) {
-        return cached;
-      }
+      // A later mode on the same provider must see any earlier unsynchronized attempt.
+      const binding = this.store.links.getBinding(session.id, provider);
       const compiled = compileContext({
-        binding: this.store.links.getBinding(session.id, provider),
+        binding,
         storedTurns,
         latestStoredSeq,
         newMessages,
@@ -199,6 +247,10 @@ export class SessionManager {
         instructionSuffix: input.instructionSuffix,
         forceRehydrate: effectiveSystem !== session.systemPrompt,
       });
+      // Only persistTurn can certify that an upstream delta reached local history.
+      if (binding && compiled.conversationId) {
+        this.store.links.upsertBinding({ ...binding, syncedSeq: 0 });
+      }
       contexts.set(provider, compiled);
       return compiled;
     };
@@ -211,16 +263,23 @@ export class SessionManager {
       if (
         !(err instanceof ModuProviderError) ||
         !err.isSessionNotFound ||
+        !contexts.has(err.provider) ||
         !this.store.links.getBinding(session.id, err.provider) ||
         (input.stopOnUnknownDelivery && !contexts.get(err.provider)?.conversationId)
       ) {
         throw err;
       }
       this.store.links.deleteBinding(session.id, err.provider);
-      contexts.delete(err.provider);
-      routeRes = await this.router.executeRoute(route);
+      routeRes = await this.router.executeRoute(route, err.provider);
     }
 
+    const compiled = contexts.get(routeRes.provider);
+    if (!compiled) {
+      throw new ModuProviderError({
+        provider: routeRes.provider,
+        message: "응답한 프로바이더의 요청 기록이 없습니다.",
+      });
+    }
     return recordExecutedTurn({
       store: this.store,
       harnessMirror: this.harnessMirror,
@@ -228,7 +287,7 @@ export class SessionManager {
       storedTurns,
       newMessages,
       routeRes,
-      compiled: prepareAttempt(routeRes.provider),
+      compiled,
       systemPrompt: effectiveSystem,
       cwd,
       userKey: input.userKey,

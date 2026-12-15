@@ -14,6 +14,7 @@ import {
 } from "../core/errors.ts";
 import { handleMcpHttpRequest } from "../mcp/http.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { SessionBusyError } from "../session/manager.ts";
 import { registerAdminRoutes, defaultIsLoopbackRequest } from "./routes-admin.ts";
 import { registerBothubRoutes } from "./routes-bothub.ts";
 import { registerOpenAiRoutes } from "./routes-openai.ts";
@@ -69,6 +70,9 @@ function errorStatusFromError(err: unknown): {
       type: "authentication_error",
       msg: `${err.message} (${err.guidance})`,
     };
+  }
+  if (err instanceof SessionBusyError) {
+    return { status: 409, code: "session_busy", type: "conflict_error", msg: err.message };
   }
   if (err instanceof ModuSessionError) {
     return { status: 404, code: "session_not_found", type: "not_found_error", msg: err.message };

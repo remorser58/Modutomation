@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import { ModuValidationError } from "../core/errors.ts";
 import { generateUuidV7 } from "../core/types.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { SessionBusyError } from "../session/manager.ts";
 import { recordIdempotentErrorResponse, tryBeginChatIdempotency } from "./chat-idem.ts";
 import { streamChatCompletion } from "./chat-stream.ts";
 import { ChatCompletionRequestSchema, resolveTurnOptions, toCoreMessages } from "./schemas.ts";
@@ -137,6 +138,10 @@ export async function handleChatCompletions(c: Context, runtime: ModuRuntime): P
     }
     return c.body(serialized, 200, metaHeaders);
   } catch (err) {
+    if (err instanceof SessionBusyError) {
+      if (idemKey) runtime.idempotency.releaseUnsent(idemKey);
+      throw err;
+    }
     if (err instanceof ModuValidationError) {
       throw err;
     }

@@ -72,20 +72,25 @@ export async function runAuthCommand(runtime: ModuRuntime, argv: readonly string
   }
 
   if (sub === "init-key") {
-    const parsed = parseArgs({
-      args: [...rest],
+    const parsed = parseCliArgs({
+      args: rest,
       options: {
         force: { type: "boolean", default: false },
         show: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
       },
-      allowPositionals: true,
-      strict: false,
     });
     const keyPath = join(runtime.configDir, "owner.key");
     let created = false;
     let token = "";
     if (existsSync(keyPath) && !parsed.values.force) {
       token = readFileSync(keyPath, "utf8").trim();
+      if (!token) {
+        throw new ModuValidationError(
+          `기존 키 파일이 비어 있습니다: ${keyPath}\n다시 생성하려면 modu auth init-key --force를 실행하세요.`,
+          { field: "owner.key" },
+        );
+      }
     } else {
       token = randomBytes(32).toString("base64url");
       atomicWriteText(keyPath, `${token}\n`, 0o600);

@@ -107,6 +107,12 @@ export class GatewayIdempotencyStore {
     return run.immediate();
   }
 
+  releaseUnsent(idemKey: string): void {
+    this.db
+      .query("DELETE FROM gateway_idempotency WHERE idem_key = ? AND state = 'in_flight'")
+      .run(idemKey);
+  }
+
   complete(options: {
     readonly idemKey: string;
     readonly statusCode: number;

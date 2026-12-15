@@ -78,6 +78,10 @@ bun run connect codex
 bun run connect claude-code
 ```
 
+### Studio 연결
+
+브라우저에서 `http://127.0.0.1:8790`을 열고 로컬 API 키를 입력하세요. 독립 설치의 기본 파일은 `~/.config/modutomation/owner.key`이며, Bot Hub로 설치했다면 `~/.bothub/gateways/modu/owner.key`입니다. 사용자 지정 폴더나 별도 API 키를 설정했다면 그 게이트웨이의 값을 사용하세요. 입력한 키는 탭 메모리에서만 사용합니다. 사용을 마치면 **잠그기**를 누르세요.
+
 ### 카카오 톡톡박사 쿠키 등록 (선택)
 
 에이닷올과 이음큐브는 무로그인 익명 세션으로 즉시 동작합니다. 카카오 톡톡박사를 함께 쓰려면 브라우저에서 `ai4all.kakao.com` 로그인 후 DevTools에서 `Copy as cURL`을 복사해 등록합니다.

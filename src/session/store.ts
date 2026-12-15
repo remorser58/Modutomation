@@ -98,6 +98,12 @@ export class SessionStore {
     return rows.map(mapSessionRow);
   }
 
+  countSessions(): number {
+    const row = toRawRow(this.db.query("SELECT COUNT(*) AS count FROM sessions").get());
+    const count = row?.["count"];
+    return typeof count === "number" ? count : 0;
+  }
+
   updateSessionMeta(options: {
     readonly id: SessionId;
     readonly title?: string | undefined;
