@@ -1,4 +1,4 @@
-# 몯동화,몯쫀쿠,모듀토메이션 · Modutomation (`modu`)
+# 몯동화,몯쫀쿠,모듀토메이션,모듀메이션 · Modutomation (`modu`)
 
 대한민국 ‘모두의 AI’ 3사 서비스 — **SKT 에이닷올 (`all.adot.ai`)**, **KT/다음 이음큐브 (`eeumcube.daum.net`)**, **카카오 톡톡박사 (`ai4all.kakao.com`)** — 를 하나로 통합한 **OpenAI 호환 2api 게이트웨이 · MCP 서버 · 고도화된 세션 컨텍스트 엔진 · 사용자 하네스 세션 자동 기록/임포트** 스위트입니다.
 
