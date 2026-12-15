@@ -14,6 +14,7 @@ export async function executeFallbackChain(options: {
   readonly providers: Readonly<Record<ProviderId, ChatProvider>>;
   readonly breaker: CircuitBreaker;
   readonly targets: readonly RouteTarget[];
+  readonly stopOnUnknownDelivery?: boolean | undefined;
   readonly prepareAttempt: (provider: ProviderId, attemptIndex: number) => AttemptPlan;
   readonly onDelta?: ((chunk: string) => void) | undefined;
   readonly onStatus?: ((status: string) => void) | undefined;
@@ -23,6 +24,7 @@ export async function executeFallbackChain(options: {
   let lastError: unknown;
 
   for (const [idx, target] of options.targets.entries()) {
+    options.signal?.throwIfAborted();
     const plan = options.prepareAttempt(target.provider, idx);
     let emitted = false;
     const guardedDelta = options.onDelta
@@ -71,33 +73,29 @@ export async function executeFallbackChain(options: {
         error: emptyErr.message,
       });
       lastError = emptyErr;
-      if (emitted) {
-        throw emptyErr;
-      }
     } catch (err) {
       if (err instanceof ModuProviderError && err.isSessionNotFound) {
         throw err;
       }
-      if (
-        err instanceof ModuAuthError ||
-        err instanceof ModuProviderError ||
-        err instanceof Error
-      ) {
-        options.breaker.recordFailure(target.provider, err);
-        attempts.push({
-          provider: target.provider,
-          ok: false,
-          latencyMs: 0,
-          strategy: plan.strategy,
-          error: err.message,
-        });
-        lastError = err;
-        if (emitted) {
-          throw err;
-        }
-        continue;
+      if (!(err instanceof Error)) {
+        throw err;
       }
-      throw err;
+      options.breaker.recordFailure(target.provider, err);
+      attempts.push({
+        provider: target.provider,
+        ok: false,
+        latencyMs: 0,
+        strategy: plan.strategy,
+        error: err.message,
+      });
+      lastError = err;
+    }
+    const rejected =
+      lastError instanceof ModuAuthError ||
+      (lastError instanceof ModuProviderError &&
+        (lastError.status === 401 || lastError.status === 403 || lastError.status === 429));
+    if (emitted || options.signal?.aborted || (options.stopOnUnknownDelivery && !rejected)) {
+      throw lastError;
     }
   }
 

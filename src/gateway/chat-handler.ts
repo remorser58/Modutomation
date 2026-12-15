@@ -1,15 +1,10 @@
 import type { Context } from "hono";
 import { ModuValidationError } from "../core/errors.ts";
-import {
-  generateUuidV7,
-  PROVIDER_IDS,
-  type ChatMessage,
-  type ResearchMode,
-} from "../core/types.ts";
+import { generateUuidV7 } from "../core/types.ts";
 import type { ModuRuntime } from "../runtime.ts";
 import { recordIdempotentErrorResponse, tryBeginChatIdempotency } from "./chat-idem.ts";
 import { streamChatCompletion } from "./chat-stream.ts";
-import { ChatCompletionRequestSchema, toCoreMessages } from "./schemas.ts";
+import { ChatCompletionRequestSchema, resolveTurnOptions, toCoreMessages } from "./schemas.ts";
 import {
   applyStopSequences,
   cleanJsonOutput,
@@ -18,31 +13,10 @@ import {
   parseToolCalls,
 } from "./tool-bridge.ts";
 
-const EFFORT_TO_MODE: Readonly<Record<string, ResearchMode>> = {
-  minimal: "speed",
-  low: "speed",
-  medium: "balanced",
-  high: "quality",
-  xhigh: "quality",
-};
-
-function parsePinnedAccount(rawHeader: string | undefined): string | undefined {
-  const val = rawHeader?.trim().toLowerCase();
-  if (!val) {
-    return undefined;
-  }
-  const matched = PROVIDER_IDS.find((id) => id === val);
-  if (!matched) {
-    throw new ModuValidationError(`Invalid X-Modutomation-Account: ${val}`, {
-      field: "X-Modutomation-Account",
-    });
-  }
-  return matched;
-}
-
 export async function handleChatCompletions(c: Context, runtime: ModuRuntime): Promise<Response> {
   const body = ChatCompletionRequestSchema.parse(await c.req.json());
-  const coreMessages: readonly ChatMessage[] = toCoreMessages(body.messages);
+  const { turn, pinnedAccount, idemKey } = resolveTurnOptions(c, body, runtime.config.defaultModel);
+  const coreMessages = toCoreMessages(body.messages);
   if (coreMessages.length === 0) {
     throw new ModuValidationError("'messages' must contain at least one non-empty message.", {
       field: "messages",
@@ -52,57 +26,41 @@ export async function handleChatCompletions(c: Context, runtime: ModuRuntime): P
   const fmt = formatResponseFormatInstruction(body.response_format);
   const toolInstr = formatToolsInstruction(body.tools, body.tool_choice);
   const instructionSuffix = [toolInstr, fmt.instruction].filter((s) => s.length > 0).join("\n\n");
-  const modeOverride = body.reasoning_effort
-    ? EFFORT_TO_MODE[body.reasoning_effort.toLowerCase()]
-    : undefined;
-  const explicitSessionId =
-    body.session_id ??
-    body.conversation_id ??
-    c.req.header("x-modu-session-id") ??
-    c.req.header("x-modu-conversation-id");
-  const cwd = body.cwd ?? c.req.header("x-modu-cwd");
-
-  const pinnedAccount = parsePinnedAccount(c.req.header("x-modutomation-account"));
-  const noFallbackRaw = c.req.header("x-modutomation-no-fallback")?.trim().toLowerCase();
-  const strictNoFallback = noFallbackRaw === "1" || noFallbackRaw === "true";
-  const effectiveModel = pinnedAccount ? `modu/${pinnedAccount}` : body.model;
-  const reqModel = effectiveModel ?? runtime.config.defaultModel;
-  const allowFallbacks = pinnedAccount || strictNoFallback ? false : body.provider?.allow_fallbacks;
   const cmplId = `chatcmpl-${generateUuidV7().replaceAll("-", "").slice(0, 24)}`;
   const created = Math.floor(Date.now() / 1000);
 
   if (body.stream) {
+    if (pinnedAccount) {
+      c.header("X-Modutomation-Account", pinnedAccount);
+    }
     return streamChatCompletion({
+      ...turn,
       context: c,
       runtime,
       cmplId,
       created,
-      reqModel,
+      reqModel: turn.model,
       messages: coreMessages,
-      explicitSessionId,
-      model: effectiveModel,
-      models: pinnedAccount ? undefined : body.models,
-      fallbackOrder: body.provider?.order,
-      allowFallbacks,
-      modeOverride,
       instructionSuffix,
-      cwd,
-      userKey: body.user,
       includeUsage: body.stream_options?.include_usage === true,
     });
   }
 
-  const idemKey = c.req.header("idempotency-key")?.trim();
   if (idemKey) {
     const early = tryBeginChatIdempotency({
       c,
       runtime,
       idemKey,
-      reqModel,
-      pinnedAccount,
-      allowFallbacks,
-      coreMessages,
-      userKey: body.user,
+      request: {
+        ...turn,
+        account: pinnedAccount,
+        noFallback: turn.allowFallbacks === false,
+        messages: coreMessages,
+        stop: body.stop,
+        tools: body.tools,
+        toolChoice: body.tool_choice,
+        responseFormat: body.response_format,
+      },
     });
     if (early) {
       return early;
@@ -111,16 +69,10 @@ export async function handleChatCompletions(c: Context, runtime: ModuRuntime): P
 
   try {
     const res = await runtime.manager.executeTurn({
+      ...turn,
       messages: coreMessages,
-      explicitSessionId,
-      model: effectiveModel,
-      models: pinnedAccount ? undefined : body.models,
-      fallbackOrder: body.provider?.order,
-      allowFallbacks,
-      modeOverride,
+      stopOnUnknownDelivery: idemKey !== undefined,
       instructionSuffix,
-      cwd,
-      userKey: body.user,
       signal: c.req.raw.signal,
     });
 
@@ -128,7 +80,7 @@ export async function handleChatCompletions(c: Context, runtime: ModuRuntime): P
     if (fmt.isJsonMode) {
       content = cleanJsonOutput(content);
     }
-    const { toolCalls, remainingText } = parseToolCalls(content, body.tools);
+    const { toolCalls, remainingText } = parseToolCalls(content, body.tools, body.tool_choice);
     if (toolCalls.length > 0) {
       runtime.manager.attachToolCalls(res.assistantTurn.id, toolCalls);
     }
@@ -154,7 +106,7 @@ export async function handleChatCompletions(c: Context, runtime: ModuRuntime): P
       id: cmplId,
       object: "chat.completion",
       created,
-      model: reqModel,
+      model: turn.model,
       provider: res.provider,
       session_id: res.session.id,
       choices: [

@@ -17,6 +17,7 @@ export type RouteExecuteInput = {
   readonly models?: readonly string[] | undefined;
   readonly fallbackOrder?: readonly ProviderId[] | undefined;
   readonly allowFallbacks?: boolean | undefined;
+  readonly stopOnUnknownDelivery?: boolean | undefined;
   readonly modeOverride?: ResearchMode | undefined;
   readonly prepareAttempt: (provider: ProviderId, attemptIndex: number) => AttemptPlan;
   readonly onDelta?: ((chunk: string) => void) | undefined;
@@ -80,9 +81,12 @@ export class ProviderRouter {
       }
       eligible.push(id);
     }
-    const base = eligible.length > 0 ? eligible : (["adot", "eeum"] as const);
-    const healthy = base.filter((id) => !this.breaker.isInCooldown(id));
-    const cooled = base.filter((id) => this.breaker.isInCooldown(id));
+    if (eligible.length === 0) {
+      // A login-required provider can reject the request. Do not substitute an unlisted one.
+      return raw.slice(0, 1);
+    }
+    const healthy = eligible.filter((id) => !this.breaker.isInCooldown(id));
+    const cooled = eligible.filter((id) => this.breaker.isInCooldown(id));
     return [...healthy, ...cooled];
   }
 
@@ -108,7 +112,9 @@ export class ProviderRouter {
   }
 
   async executeRoute(input: RouteExecuteInput): Promise<ChatResult> {
-    if (input.models && input.models.length > 0) {
+    input.signal?.throwIfAborted();
+    const allowFallbacks = input.allowFallbacks ?? true;
+    if (allowFallbacks && input.models && input.models.length > 0) {
       const chain: RouteTarget[] = [];
       for (const item of input.models) {
         const res = resolveModelSpec(item);
@@ -129,6 +135,7 @@ export class ProviderRouter {
         providers: this.providers,
         breaker: this.breaker,
         targets: dedupeTargets(chain),
+        stopOnUnknownDelivery: input.stopOnUnknownDelivery,
         prepareAttempt: input.prepareAttempt,
         onDelta: input.onDelta,
         onStatus: input.onStatus,
@@ -136,14 +143,13 @@ export class ProviderRouter {
       });
     }
 
-    const res = resolveModelSpec(input.model);
-    if (res.kind === "race") {
+    const res = resolveModelSpec(input.models?.[0] ?? input.model);
+    if (allowFallbacks && res.kind === "race") {
       const targets = this.orderedProviders(res.orderOverride ?? input.fallbackOrder);
-      const allowFallbacks = input.allowFallbacks ?? true;
       return runProviderRace({
         providers: this.providers,
         breaker: this.breaker,
-        targets: allowFallbacks ? targets : targets.slice(0, 1),
+        targets,
         mode: input.modeOverride ?? res.mode,
         prepareAttempt: input.prepareAttempt,
         onDelta: input.onDelta,
@@ -152,7 +158,6 @@ export class ProviderRouter {
     }
 
     const rawTargets = this.expandResolution(res, input.fallbackOrder, input.modeOverride);
-    const allowFallbacks = input.allowFallbacks ?? true;
     const targets = allowFallbacks ? rawTargets : rawTargets.slice(0, 1);
     const expanded =
       res.kind === "provider" &&
@@ -175,6 +180,7 @@ export class ProviderRouter {
       providers: this.providers,
       breaker: this.breaker,
       targets: dedupeTargets(expanded),
+      stopOnUnknownDelivery: input.stopOnUnknownDelivery,
       prepareAttempt: input.prepareAttempt,
       onDelta: input.onDelta,
       onStatus: input.onStatus,

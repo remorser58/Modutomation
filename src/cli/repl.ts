@@ -1,40 +1,18 @@
-import { parseArgs } from "node:util";
-import {
-  HARNESS_TARGETS,
-  RESEARCH_MODES,
-  type HarnessTarget,
-  type ResearchMode,
-} from "../core/types.ts";
+import { ModuValidationError } from "../core/errors.ts";
 import { fetchDaumTrends, synthesizeEeumSpeech } from "../providers/eeum-extras.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { parseCliArgs, parseHarnessTargets, parseResearchMode } from "./args.ts";
 import { createDefaultReplIo, REPL_HELP, type ReplIo } from "./repl-io.ts";
 
 export type { ReplIo };
-
-function parseMode(raw?: string): ResearchMode | undefined {
-  return raw ? RESEARCH_MODES.find((m) => m === raw.trim().toLowerCase()) : undefined;
-}
-
-function parseHarnessList(raw?: string): readonly HarnessTarget[] | undefined {
-  if (!raw || raw.trim() === "auto") {
-    return undefined;
-  }
-  if (raw.trim() === "off") {
-    return [];
-  }
-  return raw
-    .split(",")
-    .map((part) => HARNESS_TARGETS.find((t) => t === part.trim()))
-    .filter((t): t is HarnessTarget => t !== undefined);
-}
 
 export async function runReplCommand(
   runtime: ModuRuntime,
   argv: readonly string[],
   ioArg?: ReplIo,
 ): Promise<void> {
-  const parsed = parseArgs({
-    args: [...argv],
+  const { values } = parseCliArgs({
+    args: argv,
     options: {
       model: { type: "string", short: "M" },
       session: { type: "string", short: "s" },
@@ -42,26 +20,21 @@ export async function runReplCommand(
       mode: { type: "string", short: "m" },
       harness: { type: "string" },
     },
-    allowPositionals: true,
-    strict: false,
   });
-  const io = ioArg ?? createDefaultReplIo();
 
-  let currentModel =
-    typeof parsed.values.model === "string" && parsed.values.model.trim()
-      ? parsed.values.model.trim()
-      : runtime.config.defaultModel;
-  let currentMode: ResearchMode =
-    parseMode(typeof parsed.values.mode === "string" ? parsed.values.mode : undefined) ?? "auto";
+  let currentModel = values.model?.trim() ?? runtime.config.defaultModel;
+  let currentMode = parseResearchMode(values.mode) ?? "auto";
   let sessionId =
-    typeof parsed.values.session === "string" && parsed.values.session.trim()
-      ? parsed.values.session.trim()
-      : parsed.values.continue
-        ? runtime.store.listSessions(1)[0]?.id
-        : undefined;
-  const harnessOverride = parseHarnessList(
-    typeof parsed.values.harness === "string" ? parsed.values.harness : undefined,
-  );
+    values.session?.trim() ?? (values.continue ? runtime.store.listSessions(1)[0]?.id : undefined);
+  const harnessOverride = parseHarnessTargets(values.harness);
+  const io = ioArg ?? createDefaultReplIo();
+  const piped = ioArg === undefined && !process.stdin.isTTY;
+  const reportUsageError = (err: ModuValidationError): void => {
+    if (piped) {
+      throw err;
+    }
+    io.writeErr(`Error: ${err.message}\n`);
+  };
 
   io.writeErr(`Modutomation REPL (model=${currentModel}, mode=${currentMode}). /help or /exit.\n`);
 
@@ -90,10 +63,16 @@ export async function runReplCommand(
       io.writeOut(`model=${currentModel}\n`);
       continue;
     }
-    if (line.startsWith("/mode")) {
-      const next = parseMode(line.slice("/mode".length).trim());
-      if (next) {
-        currentMode = next;
+    if (line === "/mode" || line.startsWith("/mode ")) {
+      try {
+        const next = line.slice("/mode".length).trim();
+        currentMode = parseResearchMode(next || undefined) ?? currentMode;
+      } catch (err) {
+        if (!(err instanceof ModuValidationError)) {
+          throw err;
+        }
+        reportUsageError(err);
+        continue;
       }
       io.writeOut(`mode=${currentMode}\n`);
       continue;
@@ -109,7 +88,7 @@ export async function runReplCommand(
     }
     if (line.startsWith("/branch")) {
       if (!sessionId) {
-        io.writeErr("No active session to branch.\n");
+        reportUsageError(new ModuValidationError("No active session to branch."));
         continue;
       }
       const title = line.slice("/branch".length).trim() || undefined;
@@ -120,7 +99,7 @@ export async function runReplCommand(
     }
     if (line === "/compact") {
       if (!sessionId) {
-        io.writeErr("No active session to compact.\n");
+        reportUsageError(new ModuValidationError("No active session to compact."));
         continue;
       }
       const res = runtime.manager.compactSession(sessionId);
@@ -141,6 +120,10 @@ export async function runReplCommand(
       for (const kw of trends.keywords) {
         io.writeOut(`${kw.rank}. ${kw.keyword}\n`);
       }
+      continue;
+    }
+    if (line === "/compare" || line === "/tts") {
+      reportUsageError(new ModuValidationError(`${line} 뒤에 텍스트를 입력해 주세요.`));
       continue;
     }
     if (line.startsWith("/compare ")) {
@@ -185,6 +168,9 @@ export async function runReplCommand(
       io.writeOut("\n");
       io.writeErr(`[${res.provider} | ${res.session.id} | ${res.latencyMs}ms]\n`);
     } catch (err) {
+      if (piped) {
+        throw err;
+      }
       io.writeErr(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
     }
   }

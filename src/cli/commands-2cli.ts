@@ -1,22 +1,24 @@
-import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
 import { ModuValidationError } from "../core/errors.ts";
 import { MODUTOMATION_VERSION } from "../index.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { parseCliArgs } from "./args.ts";
 import { composePromptInput } from "./input.ts";
-
-function normalizeFileFlags(raw: unknown): string[] {
-  if (typeof raw === "string") {
-    return [raw];
-  }
-  if (Array.isArray(raw)) {
-    return raw.filter((v): v is string => typeof v === "string");
-  }
-  return [];
-}
 
 function shellEscapeSingle(value: string): string {
   return value.replaceAll("'", "'\"'\"'");
@@ -26,11 +28,9 @@ export async function runStatusCommand(
   runtime: ModuRuntime,
   argv: readonly string[],
 ): Promise<void> {
-  const parsed = parseArgs({
-    args: [...argv],
+  const parsed = parseCliArgs({
+    args: argv,
     options: { json: { type: "boolean", default: false } },
-    allowPositionals: true,
-    strict: false,
   });
   const statuses = await runtime.router.getAllAuthStatuses();
   const stats = runtime.router.getStats();
@@ -83,19 +83,18 @@ export async function runStatusCommand(
 }
 
 export async function runCmdCommand(runtime: ModuRuntime, argv: readonly string[]): Promise<void> {
-  const parsed = parseArgs({
-    args: [...argv],
+  const parsed = parseCliArgs({
+    args: argv,
     options: {
       model: { type: "string", short: "M" },
       file: { type: "string", short: "f", multiple: true },
       json: { type: "boolean", default: false },
     },
-    allowPositionals: true,
-    strict: false,
+    positionals: "many",
   });
   const intent = composePromptInput({
     positionals: parsed.positionals,
-    files: normalizeFileFlags(parsed.values.file),
+    files: parsed.values.file,
   });
   const sysPrompt =
     'You are a concise macOS/Linux shell command advisor. Respond ONLY with a valid JSON object {"command": "...", "explanation": "..."} without markdown fences. Suggest a safe single command that satisfies the user\'s request. Never run destructive actions without warning.';
@@ -104,7 +103,7 @@ export async function runCmdCommand(runtime: ModuRuntime, argv: readonly string[
       { role: "system", content: sysPrompt },
       { role: "user", content: intent },
     ],
-    model: typeof parsed.values.model === "string" ? parsed.values.model : undefined,
+    model: parsed.values.model,
     cwd: process.cwd(),
     harnessTargetsOverride: [],
   });
@@ -144,33 +143,48 @@ export async function runCmdCommand(runtime: ModuRuntime, argv: readonly string[
 }
 
 export function runInstallCliCommand(argv: readonly string[]): void {
-  const parsed = parseArgs({
-    args: [...argv],
+  const parsed = parseCliArgs({
+    args: argv,
     options: {
       "bin-dir": { type: "string" },
       uninstall: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
     },
-    allowPositionals: true,
-    strict: false,
   });
-  const rawBinDir =
-    typeof parsed.values["bin-dir"] === "string" && parsed.values["bin-dir"].trim()
-      ? parsed.values["bin-dir"].trim()
-      : join(homedir(), ".local", "bin");
-  const binDir = resolve(rawBinDir);
-  if (!binDir) {
-    throw new ModuValidationError("유효하지 않은 bin 디렉터리입니다.", { field: "bin-dir" });
+  const binDir = resolve(parsed.values["bin-dir"] ?? join(homedir(), ".local", "bin"));
+  if (statSync(binDir, { throwIfNoEntry: false })?.isDirectory() === false) {
+    throw new ModuValidationError(`디렉터리가 아닙니다: ${binDir}`, { field: "bin-dir" });
   }
-
   const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../cli.ts");
   const names = ["modu", "modutomation"] as const;
+  const shim = Buffer.from(`#!/bin/sh\nexec bun '${shellEscapeSingle(cliEntry)}' "$@"\n`);
+
+  // Check both names before changing either one, including dangling symlinks.
+  const targets = names.map((name) => {
+    const target = join(binDir, name);
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (
+      existing &&
+      (!existing.isFile() ||
+        existing.nlink !== 1 ||
+        existing.size !== shim.length ||
+        !readFileSync(target).equals(shim))
+    ) {
+      throw new ModuValidationError(`이 설치에서 만든 실행 파일이 아닙니다: ${target}`, {
+        field: "bin-dir",
+      });
+    }
+    return { target, existing };
+  });
   const touched: string[] = [];
 
   if (parsed.values.uninstall) {
-    for (const name of names) {
-      const target = join(binDir, name);
-      if (existsSync(target)) {
+    for (const { target, existing } of targets) {
+      if (existing) {
+        const current = lstatSync(target);
+        if (current.ino !== existing.ino || current.ctimeMs !== existing.ctimeMs) {
+          throw new ModuValidationError(`실행 파일이 변경되었습니다: ${target}`);
+        }
         unlinkSync(target);
         touched.push(target);
       }
@@ -185,12 +199,21 @@ export function runInstallCliCommand(argv: readonly string[]): void {
   }
 
   mkdirSync(binDir, { recursive: true, mode: 0o755 });
-  const escapedEntry = shellEscapeSingle(cliEntry);
-  const shim = `#!/bin/sh\nexec bun '${escapedEntry}' "$@"\n`;
-  for (const name of names) {
-    const target = join(binDir, name);
-    writeFileSync(target, shim, { encoding: "utf8", mode: 0o755 });
-    chmodSync(target, 0o755);
+  for (const { target, existing } of targets) {
+    if (!existing || !(existing.mode & 0o100)) {
+      const flags = existing ? constants.O_RDONLY | constants.O_NOFOLLOW : "wx";
+      const fd = openSync(target, flags, 0o600);
+      try {
+        if (!existing) {
+          writeFileSync(fd, shim);
+        } else if (fstatSync(fd).ino !== existing.ino) {
+          throw new ModuValidationError(`실행 파일이 변경되었습니다: ${target}`);
+        }
+        fchmodSync(fd, 0o755);
+      } finally {
+        closeSync(fd);
+      }
+    }
     touched.push(target);
   }
   const payload = { ok: true, action: "installed", binDir, cliEntry, files: touched };

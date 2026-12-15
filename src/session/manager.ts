@@ -5,7 +5,6 @@ import {
   asSessionId,
   type ChatMessage,
   type ChatResult,
-  type ContextStrategy,
   type HarnessTarget,
   type ProviderId,
   type ResearchMode,
@@ -15,7 +14,7 @@ import {
 } from "../core/types.ts";
 import type { ProviderRouter } from "../providers/router.ts";
 import { compactTurnsDeterministically } from "./compactor.ts";
-import { compileContext } from "./context-compiler.ts";
+import { compileContext, type CompiledContext } from "./context-compiler.ts";
 import {
   branchStoredSession,
   extractNewMessages,
@@ -34,6 +33,7 @@ export type ExecuteTurnInput = {
   readonly models?: readonly string[] | undefined;
   readonly fallbackOrder?: readonly ProviderId[] | undefined;
   readonly allowFallbacks?: boolean | undefined;
+  readonly stopOnUnknownDelivery?: boolean | undefined;
   readonly modeOverride?: ResearchMode | undefined;
   readonly instructionSuffix?: string | undefined;
   readonly cwd?: string | undefined;
@@ -50,6 +50,7 @@ export class SessionManager {
   readonly router: ProviderRouter;
   readonly config: ModuConfig;
   private readonly harnessMirror: HarnessMirrorPort | undefined;
+  private readonly pendingTurns = new Map<SessionId, Promise<void>>();
 
   constructor(options: {
     readonly store: SessionStore;
@@ -132,6 +133,7 @@ export class SessionManager {
   }
 
   async executeTurn(input: ExecuteTurnInput): Promise<TurnExecuteResult> {
+    input.signal?.throwIfAborted();
     const cwd = input.cwd?.trim() || process.cwd();
     const { systemPrompt, conversation } = splitSystemAndConversation(input.messages);
     const prevResp = input.previousResponseId ? asResponseId(input.previousResponseId) : undefined;
@@ -147,58 +149,76 @@ export class SessionManager {
       title: input.title,
     });
 
-    const effectiveSystem = systemPrompt || session.systemPrompt;
-    if (systemPrompt && systemPrompt !== session.systemPrompt) {
-      this.store.updateSessionMeta({ id: session.id, systemPrompt });
+    // Each session needs the prior commit before compiling its next prompt.
+    const previous = this.pendingTurns.get(session.id);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.pendingTurns.set(session.id, promise);
+    try {
+      if (previous) {
+        await previous;
+        input.signal?.throwIfAborted();
+      }
+      const current = previous ? (this.store.getSession(session.id) ?? session) : session;
+      return await this.executeSessionTurn(input, current, conversation, systemPrompt, cwd);
+    } finally {
+      resolve();
+      if (this.pendingTurns.get(session.id) === promise) {
+        this.pendingTurns.delete(session.id);
+      }
     }
+  }
 
+  private async executeSessionTurn(
+    input: ExecuteTurnInput,
+    session: SessionRecord,
+    conversation: readonly ChatMessage[],
+    systemPrompt: string,
+    cwd: string,
+  ): Promise<TurnExecuteResult> {
+    const effectiveSystem = systemPrompt || session.systemPrompt;
     const storedTurns = this.store.listTurns(session.id);
     const newMessages = extractNewMessages(storedTurns, conversation);
     const compactedUpToSeq = this.maybeAutoCompact(session.id, storedTurns);
     const summary = this.store.links.getSummary(session.id);
     const latestStoredSeq = storedTurns.at(-1)?.seq ?? 0;
 
-    let selectedStrategy: ContextStrategy = "fresh";
-    let compiledPrompt = "";
-    const runWithRouting = async (forceRehydrate: boolean): Promise<ChatResult> =>
-      this.router.executeRoute({
-        model: input.model ?? this.config.defaultModel,
-        models: input.models,
-        fallbackOrder: input.fallbackOrder,
-        allowFallbacks: input.allowFallbacks,
-        modeOverride: input.modeOverride,
-        onDelta: input.onDelta,
-        onStatus: input.onStatus,
-        signal: input.signal,
-        prepareAttempt: (providerId) => {
-          const binding = this.store.links.getBinding(session.id, providerId);
-          const compiled = compileContext({
-            binding,
-            storedTurns,
-            latestStoredSeq,
-            newMessages,
-            systemPrompt: effectiveSystem,
-            summary,
-            tokenBudget: this.config.contextTokenBudget,
-            instructionSuffix: input.instructionSuffix,
-            forceRehydrate,
-          });
-          selectedStrategy = compiled.strategy;
-          compiledPrompt = compiled.prompt;
-          return compiled;
-        },
+    const contexts = new Map<ProviderId, CompiledContext>();
+    const prepareAttempt = (provider: ProviderId): CompiledContext => {
+      const cached = contexts.get(provider);
+      if (cached) {
+        return cached;
+      }
+      const compiled = compileContext({
+        binding: this.store.links.getBinding(session.id, provider),
+        storedTurns,
+        latestStoredSeq,
+        newMessages,
+        systemPrompt: effectiveSystem,
+        summary,
+        tokenBudget: this.config.contextTokenBudget,
+        instructionSuffix: input.instructionSuffix,
+        forceRehydrate: effectiveSystem !== session.systemPrompt,
       });
+      contexts.set(provider, compiled);
+      return compiled;
+    };
+    const route = { ...input, model: input.model ?? this.config.defaultModel, prepareAttempt };
 
     let routeRes: ChatResult;
     try {
-      routeRes = await runWithRouting(false);
+      routeRes = await this.router.executeRoute(route);
     } catch (err) {
-      if (err instanceof ModuProviderError && err.isSessionNotFound) {
-        this.store.links.deleteBinding(session.id, err.provider);
-        routeRes = await runWithRouting(true);
-      } else {
+      if (
+        !(err instanceof ModuProviderError) ||
+        !err.isSessionNotFound ||
+        !this.store.links.getBinding(session.id, err.provider) ||
+        (input.stopOnUnknownDelivery && !contexts.get(err.provider)?.conversationId)
+      ) {
         throw err;
       }
+      this.store.links.deleteBinding(session.id, err.provider);
+      contexts.delete(err.provider);
+      routeRes = await this.router.executeRoute(route);
     }
 
     return recordExecutedTurn({
@@ -208,8 +228,8 @@ export class SessionManager {
       storedTurns,
       newMessages,
       routeRes,
-      selectedStrategy,
-      compiledPrompt,
+      compiled: prepareAttempt(routeRes.provider),
+      systemPrompt: effectiveSystem,
       cwd,
       userKey: input.userKey,
       harnessTargetsOverride: input.harnessTargetsOverride,

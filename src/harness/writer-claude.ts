@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { generateUuidV7, type SessionId, type TokenUsage } from "../core/types.ts";
@@ -37,7 +38,7 @@ export function writeClaudeSessionTurn(input: ClaudeMirrorTurnInput): HarnessLin
     entrypoint: "modutomation",
     cwd: input.cwd,
     sessionId: input.sessionId,
-    version: "modutomation-0.1.0",
+    version: `modutomation-${version}`,
     message: {
       role: "user",
       content: [{ type: "text", text: input.userText }],
@@ -54,7 +55,7 @@ export function writeClaudeSessionTurn(input: ClaudeMirrorTurnInput): HarnessLin
     entrypoint: "modutomation",
     cwd: input.cwd,
     sessionId: input.sessionId,
-    version: "modutomation-0.1.0",
+    version: `modutomation-${version}`,
     message: {
       id: `msg_${assistantUuid.replaceAll("-", "").slice(0, 20)}`,
       type: "message",

@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { PROVIDER_IDS } from "../core/types.ts";
 import { MODUTOMATION_VERSION } from "../index.ts";
 import type { ModuRuntime } from "../runtime.ts";
 
@@ -34,22 +35,28 @@ export function registerBothubRoutes(app: Hono, runtime: ModuRuntime): void {
     }),
   );
 
-  app.get("/v1/pool", async (c) => {
-    const statuses = await runtime.router.getAllAuthStatuses();
+  app.get("/v1/pool", (c) => {
+    // Hub admission is a local preflight. Only /v1/auth/status probes the upstreams.
     const stats = runtime.router.getStats();
-    const accounts = statuses.map((st) => {
-      const metric = stats[st.provider];
+    const signedIn = {
+      adot: runtime.adot.isLoggedIn(),
+      eeum: runtime.eeum.isLoggedIn(),
+      talktalk: runtime.talktalk.hasAuth(),
+    };
+    const accounts = PROVIDER_IDS.map((id) => {
+      const metric = stats[id];
+      const authenticated = signedIn[id];
       const state =
-        st.provider === "talktalk" && !st.authenticated
+        id === "talktalk" && !authenticated
           ? "login_required"
           : metric.cooldownRemainingSec > 0
             ? "cooldown"
             : "ready";
       return {
-        id: st.provider,
+        id,
         state,
-        authenticated: st.authenticated,
-        anonymous: st.anonymous,
+        authenticated,
+        anonymous: id !== "talktalk" && !authenticated,
         cooldown_remaining_sec: metric.cooldownRemainingSec,
       };
     });

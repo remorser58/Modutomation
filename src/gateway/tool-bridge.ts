@@ -27,14 +27,7 @@ function compactSignature(tool: OpenAiToolDef): string {
   return desc ? `${sig} - ${desc}` : sig;
 }
 
-export function formatToolsInstruction(
-  tools: readonly OpenAiToolDef[] | undefined,
-  toolChoice: unknown,
-): string {
-  if (!tools || tools.length === 0 || toolChoice === "none") {
-    return "";
-  }
-  let forcedName = "";
+function forcedToolName(toolChoice: unknown): string | undefined {
   if (
     isRecord(toolChoice) &&
     toolChoice["type"] === "function" &&
@@ -42,9 +35,20 @@ export function formatToolsInstruction(
   ) {
     const rawName = toolChoice["function"]["name"];
     if (typeof rawName === "string") {
-      forcedName = rawName;
+      return rawName;
     }
   }
+  return undefined;
+}
+
+export function formatToolsInstruction(
+  tools: readonly OpenAiToolDef[] | undefined,
+  toolChoice: unknown,
+): string {
+  if (!tools || tools.length === 0 || toolChoice === "none") {
+    return "";
+  }
+  const forcedName = forcedToolName(toolChoice);
   const specs = tools.slice(0, 20).map((t) => `- ${compactSignature(t)}`);
   const forcedNote = forcedName
     ? `\n반드시 \`${forcedName}\` 액션으로 <tool_call>...</tool_call> 형식을 출력하세요.`
@@ -141,30 +145,31 @@ export function cleanJsonOutput(text: string): string {
 export function parseToolCalls(
   text: string,
   tools: readonly OpenAiToolDef[] | undefined,
+  toolChoice?: unknown,
 ): { readonly toolCalls: readonly ToolCallSpec[]; readonly remainingText: string } {
-  const calls: ToolCallSpec[] = [];
-  for (const m of text.matchAll(TOOL_CALL_TAG_RE)) {
-    const rawJson = m[1];
-    if (!rawJson) {
-      continue;
-    }
-    try {
-      const parsed: unknown = JSON.parse(rawJson);
-      if (isRecord(parsed) && typeof parsed["name"] === "string" && parsed["name"]) {
-        calls.push(makeToolCall(parsed["name"], parsed["arguments"]));
-      }
-    } catch {
-      // no-excuse-ok: catch (ignore malformed <tool_call> block)
-    }
-  }
-  if (calls.length > 0) {
-    return { toolCalls: calls, remainingText: text.replace(TOOL_CALL_TAG_RE, "").trim() };
-  }
-
-  if (!tools || tools.length === 0) {
+  if (!tools || tools.length === 0 || toolChoice === "none") {
     return { toolCalls: [], remainingText: text };
   }
-  const toolNames = new Set(tools.map((t) => t.function.name));
+  const forcedName = forcedToolName(toolChoice);
+  const toolNames = new Set(
+    tools.map((t) => t.function.name).filter((name) => !forcedName || name === forcedName),
+  );
+  const calls: ToolCallSpec[] = [];
+  const remaining = text.replace(TOOL_CALL_TAG_RE, (tag, rawJson: string) => {
+    try {
+      const parsed: unknown = JSON.parse(rawJson);
+      if (isRecord(parsed) && typeof parsed["name"] === "string" && toolNames.has(parsed["name"])) {
+        calls.push(makeToolCall(parsed["name"], parsed["arguments"]));
+        return "";
+      }
+    } catch {
+      // no-excuse-ok: catch (keep malformed tool tags as ordinary text)
+    }
+    return tag;
+  });
+  if (calls.length > 0) {
+    return { toolCalls: calls, remainingText: remaining.trim() };
+  }
 
   const cleaned = cleanJsonOutput(text);
   if (cleaned.startsWith("{") || cleaned.startsWith("[")) {

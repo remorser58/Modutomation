@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import type { ChatMessage, ProviderId, ResearchMode } from "../core/types.ts";
 import { toRawRow } from "../session/store-mappers.ts";
+import type { OpenAiToolDef } from "./schemas.ts";
 
 export type IdempotencyBeginResult =
   | { readonly kind: "proceed" }
@@ -18,15 +20,34 @@ export function computeChatRequestHash(input: {
   readonly model: string;
   readonly account?: string | undefined;
   readonly noFallback: boolean;
-  readonly messages: readonly { readonly role: string; readonly content: string }[];
+  readonly messages: readonly ChatMessage[];
   readonly userKey?: string | undefined;
+  readonly explicitSessionId?: string | undefined;
+  readonly cwd?: string | undefined;
+  readonly models?: readonly string[] | undefined;
+  readonly fallbackOrder?: readonly ProviderId[] | undefined;
+  readonly modeOverride?: ResearchMode | undefined;
+  readonly stop?: string | readonly string[] | undefined;
+  readonly tools?: readonly OpenAiToolDef[] | undefined;
+  readonly toolChoice?: unknown;
+  readonly responseFormat?: unknown;
 }): string {
+  // Keep the original field order for existing plain-text receipts. Omitted options stay absent.
   const canonical = JSON.stringify({
     model: input.model,
     account: input.account ?? "",
     noFallback: input.noFallback,
-    messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+    messages: input.messages,
     userKey: input.userKey ?? "",
+    explicitSessionId: input.explicitSessionId,
+    cwd: input.cwd,
+    models: input.models,
+    fallbackOrder: input.fallbackOrder,
+    modeOverride: input.modeOverride,
+    stop: input.stop,
+    tools: input.tools,
+    toolChoice: input.toolChoice,
+    responseFormat: input.responseFormat,
   });
   return createHash("sha256").update(canonical).digest("hex");
 }
@@ -82,7 +103,8 @@ export class GatewayIdempotencyStore {
       return { kind: "unknown", reason: `Previous request state is ${state}` };
     });
 
-    return run();
+    // Acquire the writer before reading so competing claims cannot upgrade stale WAL snapshots.
+    return run.immediate();
   }
 
   complete(options: {
@@ -93,11 +115,11 @@ export class GatewayIdempotencyStore {
     readonly provider?: string | undefined;
   }): void {
     const now = new Date().toISOString();
-    this.db
+    const { changes } = this.db
       .query(
         `UPDATE gateway_idempotency
          SET state = 'completed', status_code = ?, response_json = ?, headers_json = ?, provider = ?, updated_at = ?
-         WHERE idem_key = ?`,
+         WHERE idem_key = ? AND state = 'in_flight'`,
       )
       .run(
         options.statusCode,
@@ -107,6 +129,9 @@ export class GatewayIdempotencyStore {
         now,
         options.idemKey,
       );
+    if (changes !== 1) {
+      throw new Error("Cannot complete a request without an active idempotency claim.");
+    }
   }
 
   markFailed(options: {
@@ -120,7 +145,7 @@ export class GatewayIdempotencyStore {
       .query(
         `UPDATE gateway_idempotency
          SET state = ?, status_code = ?, response_json = ?, updated_at = ?
-         WHERE idem_key = ?`,
+         WHERE idem_key = ? AND state = 'in_flight'`,
       )
       .run(options.state, options.statusCode, options.responseJson, now, options.idemKey);
   }

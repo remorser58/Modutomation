@@ -14,6 +14,7 @@ import {
   MCP_CLIENT_IDS,
 } from "../mcp/clients.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { parseCliArgs } from "./args.ts";
 
 function parseProvider(raw?: string): ProviderId {
   const found = PROVIDER_IDS.find((p) => p === raw?.trim().toLowerCase());
@@ -104,8 +105,12 @@ export async function runAuthCommand(runtime: ModuRuntime, argv: readonly string
 }
 
 export function runConnectCommand(runtime: ModuRuntime, argv: readonly string[]): void {
-  const target = argv[0] ?? "status";
-  const arg2 = argv[1];
+  const { positionals } = parseCliArgs({
+    args: argv,
+    options: {},
+    positionals: argv[0] === "remove" ? 2 : 1,
+  });
+  const [target = "status", arg2] = positionals;
   const opts = { configDir: runtime.configDir };
 
   if (target === "status") {

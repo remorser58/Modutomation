@@ -165,6 +165,7 @@ export class ToktokProvider implements ChatProvider {
         const response = await this.chatkitHttp.requestStream({
           url: runUrl,
           method: "POST",
+          followRedirects: false,
           headers: this.chatkitHeaders(token, "text/event-stream"),
           json: { input: { prompt: input.prompt } },
           signal: input.signal,

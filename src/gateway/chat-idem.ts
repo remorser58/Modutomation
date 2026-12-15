@@ -1,6 +1,5 @@
 import type { Context } from "hono";
 import { ModuAuthError, ModuProviderError } from "../core/errors.ts";
-import type { ChatMessage } from "../core/types.ts";
 import type { ModuRuntime } from "../runtime.ts";
 import { computeChatRequestHash } from "./idempotency.ts";
 
@@ -70,20 +69,10 @@ export function tryBeginChatIdempotency(options: {
   readonly c: Context;
   readonly runtime: ModuRuntime;
   readonly idemKey: string;
-  readonly reqModel: string;
-  readonly pinnedAccount?: string | undefined;
-  readonly allowFallbacks?: boolean | undefined;
-  readonly coreMessages: readonly ChatMessage[];
-  readonly userKey?: string | undefined;
+  readonly request: Parameters<typeof computeChatRequestHash>[0];
 }): Response | undefined {
-  const { c, runtime, idemKey, pinnedAccount } = options;
-  const reqHash = computeChatRequestHash({
-    model: options.reqModel,
-    account: pinnedAccount,
-    noFallback: options.allowFallbacks === false,
-    messages: options.coreMessages,
-    userKey: options.userKey,
-  });
+  const { c, runtime, idemKey, request } = options;
+  const reqHash = computeChatRequestHash(request);
   const begin = runtime.idempotency.begin(idemKey, reqHash);
   if (begin.kind === "conflict") {
     return c.json(
@@ -112,8 +101,8 @@ export function tryBeginChatIdempotency(options: {
   }
   if (begin.kind === "replay") {
     const hdrs = readHeadersMap(begin.headersJson);
-    if (pinnedAccount) {
-      hdrs["X-Modutomation-Account"] = pinnedAccount;
+    if (request.account) {
+      hdrs["X-Modutomation-Account"] = request.account;
     }
     hdrs["X-Modutomation-Idempotency"] = "replayed";
     return c.body(begin.responseJson, 200, hdrs);
