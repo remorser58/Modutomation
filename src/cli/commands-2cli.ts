@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -183,11 +184,7 @@ function publishNewShim(binDir: string, name: string, target: string, shim: Buff
         // no-excuse-ok: catch (preserve publication error when closing temp fails)
       }
     }
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // no-excuse-ok: catch (leftover temp shim does not block future installs)
-    }
+    unlinkSync(tmpPath);
   }
 }
 
@@ -212,19 +209,42 @@ export function runInstallCliCommand(argv: readonly string[]): void {
   const targets = names.map((name) => {
     const target = join(binDir, name);
     const existing = lstatSync(target, { throwIfNoEntry: false });
-    if (
-      existing &&
-      (!existing.isFile() ||
-        existing.nlink !== 1 ||
-        existing.size !== shim.length ||
-        !readFileSync(target).equals(shim))
-    ) {
-      throw new ModuValidationError(`이 설치에서 만든 실행 파일이 아닙니다: ${target}`, {
-        field: "bin-dir",
-      });
+    if (!existing) return { name, target, existing };
+    if (existing.isFile() && existing.size === shim.length && readFileSync(target).equals(shim)) {
+      if (existing.nlink === 1) return { name, target, existing };
+      if (existing.nlink === 2) {
+        // An interrupted linkSync can leave the temporary name on the published inode.
+        for (const file of readdirSync(binDir)) {
+          if (!file.startsWith("." + name + ".")) continue;
+          if (!/^\d+\.[0-9a-f]{12}\.tmp$/.test(file.slice(name.length + 2))) continue;
+          const temp = join(binDir, file);
+          const st = lstatSync(temp, { throwIfNoEntry: false });
+          if (st?.dev === existing.dev && st.ino === existing.ino) {
+            return { name, target, existing, temp };
+          }
+        }
+      }
     }
-    return { name, target, existing };
+    throw new ModuValidationError(`이 설치에서 만든 실행 파일이 아닙니다: ${target}`, {
+      field: "bin-dir",
+    });
   });
+  for (const entry of targets) {
+    if (!entry.temp) continue;
+    const temp = lstatSync(entry.temp);
+    if (temp.dev !== entry.existing.dev || temp.ino !== entry.existing.ino) {
+      throw new ModuValidationError("임시 실행 파일이 변경되었습니다.");
+    }
+    unlinkSync(entry.temp);
+    entry.existing = lstatSync(entry.target);
+    if (
+      entry.existing.ino !== temp.ino ||
+      entry.existing.dev !== temp.dev ||
+      entry.existing.nlink !== 1
+    ) {
+      throw new ModuValidationError("실행 파일이 변경되었습니다.");
+    }
+  }
   const touched: string[] = [];
 
   if (parsed.values.uninstall) {
