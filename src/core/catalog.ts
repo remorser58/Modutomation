@@ -69,7 +69,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   },
   {
     id: "skt/adot-all",
-    aliases: ["adot-all", "adot", "skt/adot", "a.ll"],
+    aliases: ["adot-all", "adot", "skt/adot", "a.ll", "modu/adot"],
     routeKind: "provider",
     provider: "adot",
     mode: "auto",
@@ -81,7 +81,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   },
   {
     id: "daum/eeumcube",
-    aliases: ["eeumcube", "eeum", "daum/eeum"],
+    aliases: ["eeumcube", "eeum", "daum/eeum", "modu/eeum"],
     routeKind: "provider",
     provider: "eeum",
     mode: "auto",
@@ -129,7 +129,7 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
   },
   {
     id: "kakao/talktalk",
-    aliases: ["talktalk", "toktok", "kakao/toktok", "kakao", "kakao/ai4all"],
+    aliases: ["talktalk", "toktok", "kakao/toktok", "kakao", "kakao/ai4all", "modu/talktalk"],
     routeKind: "provider",
     provider: "talktalk",
     mode: "auto",

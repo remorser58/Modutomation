@@ -1,7 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { extractCookieFromCurl, getAuthGuide } from "../auth/curl-import.ts";
+import { atomicWriteText } from "../core/config.ts";
 import { ModuValidationError } from "../core/errors.ts";
 import { PROVIDER_IDS, type ProviderId } from "../core/types.ts";
 import {
@@ -68,9 +70,37 @@ export async function runAuthCommand(runtime: ModuRuntime, argv: readonly string
     return;
   }
 
-  throw new ModuValidationError(`알 수 없는 auth 명령입니다: ${sub} (status|import-curl|clear)`, {
-    field: "subcommand",
-  });
+  if (sub === "init-key") {
+    const parsed = parseArgs({
+      args: [...rest],
+      options: {
+        force: { type: "boolean", default: false },
+        show: { type: "boolean", default: false },
+      },
+      allowPositionals: true,
+      strict: false,
+    });
+    const keyPath = join(runtime.configDir, "owner.key");
+    let created = false;
+    let token = "";
+    if (existsSync(keyPath) && !parsed.values.force) {
+      token = readFileSync(keyPath, "utf8").trim();
+    } else {
+      token = randomBytes(32).toString("base64url");
+      atomicWriteText(keyPath, `${token}\n`, 0o600);
+      created = true;
+    }
+    const output = parsed.values.show ? { keyPath, created, key: token } : { keyPath, created };
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    return;
+  }
+
+  throw new ModuValidationError(
+    `알 수 없는 auth 명령입니다: ${sub} (status|import-curl|clear|init-key)`,
+    {
+      field: "subcommand",
+    },
+  );
 }
 
 export function runConnectCommand(runtime: ModuRuntime, argv: readonly string[]): void {

@@ -87,5 +87,17 @@ export function initializeSessionSchema(db: Database): void {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (session_id, target)
     );
+
+    CREATE TABLE IF NOT EXISTS gateway_idempotency (
+      idem_key TEXT PRIMARY KEY,
+      request_hash TEXT NOT NULL,
+      state TEXT NOT NULL,
+      status_code INTEGER NOT NULL DEFAULT 0,
+      response_json TEXT NOT NULL DEFAULT '',
+      headers_json TEXT NOT NULL DEFAULT '{}',
+      provider TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 }

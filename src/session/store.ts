@@ -40,6 +40,10 @@ export class SessionStore {
     this.db.close();
   }
 
+  getDatabase(): Database {
+    return this.db;
+  }
+
   createSession(options?: {
     readonly id?: SessionId | undefined;
     readonly title?: string | undefined;

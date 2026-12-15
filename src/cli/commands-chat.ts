@@ -12,6 +12,17 @@ import {
 } from "../core/types.ts";
 import { fetchDaumTrends, synthesizeEeumSpeech } from "../providers/eeum-extras.ts";
 import type { ModuRuntime } from "../runtime.ts";
+import { composePromptInput } from "./input.ts";
+
+function normalizeFileFlags(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    return [raw];
+  }
+  if (Array.isArray(raw)) {
+    return raw.filter((v): v is string => typeof v === "string");
+  }
+  return [];
+}
 
 function parseResearchMode(raw?: string): ResearchMode | undefined {
   if (!raw) {
@@ -51,18 +62,22 @@ export async function runChatCommand(runtime: ModuRuntime, argv: readonly string
       cwd: { type: "string" },
       harness: { type: "string" },
       system: { type: "string" },
+      file: { type: "string", short: "f", multiple: true },
+      json: { type: "boolean", default: false },
+      "no-fallback": { type: "boolean", default: false },
+      output: { type: "string", short: "o" },
     },
     allowPositionals: true,
     strict: false,
   });
 
-  const prompt = parsed.positionals.join(" ").trim();
-  if (!prompt) {
-    throw new ModuValidationError(
-      '질문 프롬프트를 입력해 주세요. 예: modu "오늘 서울 날씨 어때?"',
-      { field: "prompt" },
-    );
-  }
+  const prompt = composePromptInput({
+    positionals: parsed.positionals,
+    files: normalizeFileFlags(parsed.values.file),
+  });
+  const jsonMode = parsed.values.json === true;
+  const noFallback = parsed.values["no-fallback"] === true;
+  const outputPath = typeof parsed.values.output === "string" ? parsed.values.output : undefined;
 
   let explicitSessionId =
     typeof parsed.values.session === "string" ? parsed.values.session : undefined;
@@ -89,14 +104,42 @@ export async function runChatCommand(runtime: ModuRuntime, argv: readonly string
     messages,
     explicitSessionId,
     model: typeof parsed.values.model === "string" ? parsed.values.model : undefined,
+    allowFallbacks: noFallback ? false : undefined,
     modeOverride,
     cwd: typeof parsed.values.cwd === "string" ? parsed.values.cwd : process.cwd(),
     harnessTargetsOverride,
-    onDelta: (chunk) => {
-      streamed = true;
-      process.stdout.write(chunk);
-    },
+    onDelta: jsonMode
+      ? undefined
+      : (chunk): void => {
+          streamed = true;
+          process.stdout.write(chunk);
+        },
   });
+
+  if (outputPath) {
+    const absOut = resolve(outputPath);
+    mkdirSync(dirname(absOut), { recursive: true });
+    writeFileSync(absOut, `${result.assistantTurn.content}\n`, "utf8");
+  }
+
+  const syncedList = result.harnessResults.filter((h) => h.ok).map((h) => h.target);
+  if (jsonMode) {
+    const payload = {
+      ok: true,
+      provider: result.provider,
+      model: result.model,
+      session_id: result.session.id,
+      text: result.assistantTurn.content,
+      sources: result.sources,
+      latency_ms: result.latencyMs,
+      context_strategy: result.contextStrategy,
+      fallback_used: result.fallbackUsed,
+      harness_synced: syncedList,
+      usage: result.usage,
+    };
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+    return;
+  }
 
   if (!streamed) {
     process.stdout.write(result.assistantTurn.content);
@@ -108,11 +151,7 @@ export async function runChatCommand(runtime: ModuRuntime, argv: readonly string
       `\n[출처]\n${result.sources.map((s) => `- ${s.title}: ${s.url}`).join("\n")}\n`,
     );
   }
-  const synced =
-    result.harnessResults
-      .filter((h) => h.ok)
-      .map((h) => h.target)
-      .join(",") || "none";
+  const synced = syncedList.join(",") || "none";
   process.stderr.write(
     `[세션] id=${result.session.id} provider=${result.provider} strategy=${result.contextStrategy} latency=${result.latencyMs}ms harness=${synced}\n`,
   );

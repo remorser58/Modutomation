@@ -34,6 +34,13 @@
    - 12종 MCP 도구 (`modu_chat`, `modu_compare`, `modu_models`, `modu_trend`, `modu_tts`, `modu_session_*`, `modu_harness_status`, `modu_adot_notes`)
    - `modu connect <client>` 지원: `omp` (agent + skill 마크다운 포함), `codex` (`config.toml`), `claude-code`, `claude-desktop`, `cursor`, `gemini-cli`, `antigravity`
 
+5. **에이전트 네이티브 `2cli` (`CLI-Anything`) & Bot Hub 로컬 게이트웨이 계약**
+   - `modu install-cli`: `~/.local/bin/modu` · `modutomation` 전역 실행 심 설치 (`--bin-dir`, `--uninstall`)
+   - `modu ask [prompt]` (`stdin` 파이프, `-f <file>` 다중 파일 첨부, `--json`, `--no-fallback`, `-o <file>`)
+   - `modu repl` (`/model`, `/mode`, `/branch`, `/compact`, `/compare`, `/trend`, `/tts`, `/status`)
+   - `modu status [--json]`, `modu cmd [--json] "<의도>"` (읽기 전용 명령어 추천), 시맨틱 종료 코드 (`0`/`1`/`2`/`3`/`4`/`5`)
+   - `GET /v1/capabilities`, `GET /v1/pool`, `Idempotency-Key` SQLite 멱등성 재생(`recorded`/`replayed`/`unknown`), `X-Modutomation-Account` 단일 프로바이더 핀닝 & `owner.key` (`0600`) 인증 지원 (`bothub` 연동 호환)
+
 ---
 
 ## 빠른 시작
@@ -41,13 +48,19 @@
 ```bash
 bun install
 
+# 전역 2cli 명령 설치 (~/.local/bin/modu)
+bun run start install-cli --json
+
 # 상태 진단
+bun run start status --json
 bun run doctor
 
-# 단일 질문 (세션 SQLite + 하네스 JSONL 자동 기록)
+# 단일 질문 / 파이프 / 파일 첨부 (세션 SQLite + 하네스 JSONL 자동 기록)
 bun run start "오늘 서울 날씨와 주요 기술 뉴스 요약해줘"
+git diff | bun run start ask -f src/cli.ts --json "변경 요약해줘"
 
 # 로컬 게이트웨이 + Web Studio + Streamable HTTP MCP 실행
+bun run start auth init-key
 bun run serve --port 8790
 
 # 1클릭 MCP 클라이언트 등록

@@ -101,6 +101,11 @@ export async function executeFallbackChain(options: {
     }
   }
 
+  if (options.targets.length === 1) {
+    if (lastError instanceof ModuAuthError || lastError instanceof ModuProviderError) {
+      throw lastError;
+    }
+  }
   const msg =
     lastError instanceof Error
       ? lastError.message

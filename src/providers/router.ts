@@ -138,10 +138,12 @@ export class ProviderRouter {
 
     const res = resolveModelSpec(input.model);
     if (res.kind === "race") {
+      const targets = this.orderedProviders(res.orderOverride ?? input.fallbackOrder);
+      const allowFallbacks = input.allowFallbacks ?? true;
       return runProviderRace({
         providers: this.providers,
         breaker: this.breaker,
-        targets: this.orderedProviders(res.orderOverride ?? input.fallbackOrder),
+        targets: allowFallbacks ? targets : targets.slice(0, 1),
         mode: input.modeOverride ?? res.mode,
         prepareAttempt: input.prepareAttempt,
         onDelta: input.onDelta,
@@ -149,8 +151,9 @@ export class ProviderRouter {
       });
     }
 
-    const targets = this.expandResolution(res, input.fallbackOrder, input.modeOverride);
+    const rawTargets = this.expandResolution(res, input.fallbackOrder, input.modeOverride);
     const allowFallbacks = input.allowFallbacks ?? true;
+    const targets = allowFallbacks ? rawTargets : rawTargets.slice(0, 1);
     const expanded =
       res.kind === "provider" &&
       allowFallbacks &&
