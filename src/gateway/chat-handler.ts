@@ -74,6 +74,7 @@ export async function handleChatCompletions(c: Context, runtime: ModuRuntime): P
       messages: coreMessages,
       stopOnUnknownDelivery: idemKey !== undefined,
       instructionSuffix,
+      requestKey: idemKey,
       signal: c.req.raw.signal,
     });
 

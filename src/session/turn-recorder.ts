@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { maskSecretText } from "../core/secret-shield.ts";
 import {
   newResponseId,
   type ChatMessage,
@@ -5,6 +7,11 @@ import {
   type HarnessTarget,
 } from "../core/types.ts";
 import type { CompiledContext } from "./context-compiler.ts";
+import {
+  isBotHubDispatchKey,
+  type MneMopiMemoryWriter,
+  type MneMopiTurnPayload,
+} from "./mnemopi.ts";
 import type { SessionStore } from "./store.ts";
 import { estimateTokens, hashTranscriptPrefix } from "./tokenizer.ts";
 import type { HarnessMirrorPort, SessionRecord, TurnExecuteResult, TurnRecord } from "./types.ts";
@@ -20,9 +27,77 @@ type ExecutedTurn = {
   readonly systemPrompt: string;
   readonly cwd: string;
   readonly userKey?: string | undefined;
+  readonly requestKey?: string | undefined;
+  readonly memoryWriter?: MneMopiMemoryWriter | undefined;
   readonly harnessTargetsOverride?: readonly HarnessTarget[] | undefined;
   readonly compactedUpToSeq: number | undefined;
 };
+
+const MNEMOPI_BOT = "modu";
+
+function selectMemoryUserText(
+  newMessages: readonly ChatMessage[],
+  storedTurns: readonly TurnRecord[],
+  fallbackText: string,
+): string {
+  for (let i = newMessages.length - 1; i >= 0; i -= 1) {
+    const message = newMessages[i];
+    if (message?.role === "user" && message.content.trim().length > 0) {
+      return message.content;
+    }
+  }
+  for (let i = storedTurns.length - 1; i >= 0; i -= 1) {
+    const turn = storedTurns[i];
+    if (turn?.role === "user" && turn.content.trim().length > 0) {
+      return turn.content;
+    }
+  }
+  return fallbackText;
+}
+
+function recordMneMopiTurn(options: {
+  readonly writer: MneMopiMemoryWriter | undefined;
+  readonly requestKey?: string | undefined;
+  readonly userKey?: string | undefined;
+  readonly provider: ChatResult["provider"];
+  readonly session: SessionRecord;
+  readonly assistantTurn: TurnRecord;
+  readonly assistantText: string;
+  readonly cwd: string;
+  readonly newMessages: readonly ChatMessage[];
+  readonly storedTurns: readonly TurnRecord[];
+  readonly fallbackUserText: string;
+}): void {
+  if (
+    !options.writer ||
+    isBotHubDispatchKey(options.requestKey) ||
+    isBotHubDispatchKey(options.userKey)
+  ) {
+    return;
+  }
+  const sessionKey = `modu:${options.provider}:${options.session.id}`;
+  const payload: MneMopiTurnPayload = {
+    bot: MNEMOPI_BOT,
+    id: `${sessionKey}:${options.assistantTurn.seq}`,
+    user: maskSecretText(
+      selectMemoryUserText(options.newMessages, options.storedTurns, options.fallbackUserText),
+      true,
+    ),
+    assistant: maskSecretText(options.assistantText, true),
+    cwd: resolve(options.session.cwd || options.cwd),
+    session: sessionKey,
+  };
+  try {
+    options.writer.writeTurn(payload);
+  } catch {
+    // no-excuse-ok: catch (memory writer failure must not hide or resend a completed provider turn)
+    try {
+      process.stderr.write("[mneMopi] memory write failed (unexpected error)\n");
+    } catch {
+      // no-excuse-ok: catch (diagnostic output must not break the completed turn)
+    }
+  }
+}
 
 function persistTurn(options: ExecutedTurn) {
   const { store, session, routeRes, compiled } = options;
@@ -121,6 +196,20 @@ export function recordExecutedTurn(options: ExecutedTurn): TurnExecuteResult {
       timestampIso: assistantTurn.createdAt,
       targetsOverride: options.harnessTargetsOverride,
     }) ?? [];
+
+  recordMneMopiTurn({
+    writer: options.memoryWriter,
+    requestKey: options.requestKey,
+    userKey: options.userKey,
+    provider: routeRes.provider,
+    session,
+    assistantTurn,
+    assistantText: routeRes.text,
+    cwd: options.cwd,
+    newMessages: options.newMessages,
+    storedTurns: options.storedTurns,
+    fallbackUserText: latestUserText,
+  });
 
   return {
     session: store.getSession(session.id) ?? session,

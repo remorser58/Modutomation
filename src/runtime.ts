@@ -14,6 +14,7 @@ import { EeumProvider } from "./providers/eeum.ts";
 import { ProviderRouter } from "./providers/router.ts";
 import { ToktokProvider } from "./providers/toktok.ts";
 import { SessionManager } from "./session/manager.ts";
+import { createMneMopiWriter } from "./session/mnemopi.ts";
 import { SessionStore } from "./session/store.ts";
 
 export type ModuRuntime = {
@@ -97,11 +98,17 @@ export function createModuRuntime(options?: {
     },
   });
 
+  const memoryWriter = createMneMopiWriter({
+    env: options?.env,
+    homeDir: options?.homeDir,
+  });
+
   const manager = new SessionManager({
     store,
     router,
     config,
     harnessMirror,
+    memoryWriter,
   });
 
   return {

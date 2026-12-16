@@ -26,6 +26,7 @@ import {
   splitSystemAndConversation,
 } from "./resolution.ts";
 import type { SessionStore } from "./store.ts";
+import { createMneMopiWriter, type MneMopiMemoryWriter } from "./mnemopi.ts";
 import { recordExecutedTurn } from "./turn-recorder.ts";
 import type { HarnessMirrorPort, SessionRecord, TurnExecuteResult, TurnRecord } from "./types.ts";
 
@@ -43,6 +44,7 @@ export type ExecuteTurnInput = {
   readonly cwd?: string | undefined;
   readonly title?: string | undefined;
   readonly userKey?: string | undefined;
+  readonly requestKey?: string | undefined;
   readonly harnessTargetsOverride?: readonly HarnessTarget[] | undefined;
   readonly onDelta?: ((chunk: string) => void) | undefined;
   readonly onStatus?: ((status: string) => void) | undefined;
@@ -86,6 +88,7 @@ export class SessionManager {
   readonly router: ProviderRouter;
   readonly config: ModuConfig;
   private readonly harnessMirror: HarnessMirrorPort | undefined;
+  private readonly memoryWriter: MneMopiMemoryWriter;
   private readonly pendingTurns = new Map<SessionId, Promise<void>>();
 
   constructor(options: {
@@ -93,11 +96,13 @@ export class SessionManager {
     readonly router: ProviderRouter;
     readonly config: ModuConfig;
     readonly harnessMirror?: HarnessMirrorPort | undefined;
+    readonly memoryWriter?: MneMopiMemoryWriter | undefined;
   }) {
     this.store = options.store;
     this.router = options.router;
     this.config = options.config;
     this.harnessMirror = options.harnessMirror;
+    this.memoryWriter = options.memoryWriter ?? createMneMopiWriter();
   }
 
   getSessionOrThrow(rawId: string): {
@@ -283,6 +288,7 @@ export class SessionManager {
     return recordExecutedTurn({
       store: this.store,
       harnessMirror: this.harnessMirror,
+      memoryWriter: this.memoryWriter,
       session,
       storedTurns,
       newMessages,
@@ -291,6 +297,7 @@ export class SessionManager {
       systemPrompt: effectiveSystem,
       cwd,
       userKey: input.userKey,
+      requestKey: input.requestKey,
       harnessTargetsOverride: input.harnessTargetsOverride,
       compactedUpToSeq,
     });
