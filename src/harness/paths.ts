@@ -61,13 +61,13 @@ export function encodeCwdPath(
   return "--" + encode(path.replace(/^[/\\]/, "")) + "--";
 }
 
-class InvalidOmpProfileError extends Error {
+export class InvalidOmpProfileError extends Error {
   readonly name = "InvalidOmpProfileError";
 }
 
 export function resolveOmpAgentRoot(home: string, env: Record<string, string | undefined>): string {
   const profile = (env["OMP_PROFILE"] ?? env["PI_PROFILE"])?.trim();
-  const configRoot = join(home, env["PI_CONFIG_DIR"]?.trim() || ".omp");
+  const configRoot = resolve(home, env["PI_CONFIG_DIR"]?.trim() || ".omp");
   if (profile && profile !== "default") {
     if (
       !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||

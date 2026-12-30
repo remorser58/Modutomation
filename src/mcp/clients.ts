@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { atomicWriteText, checkPrivateFile } from "../core/private-fs.ts";
 import { ModuConfigError } from "../core/errors.ts";
 import { assertNever } from "../core/types.ts";
-import { resolveOmpAgentRoot } from "../harness/paths.ts";
+import { InvalidOmpProfileError, resolveOmpAgentRoot } from "../harness/paths.ts";
 import { hasCodexMcpServer, removeCodexMcpServer, upsertCodexMcpServer } from "./codex-toml.ts";
 import { installOmpAssets, removeOmpAssets } from "./omp-assets.ts";
 
@@ -151,8 +151,14 @@ function readJsonObject(configPath: string): {
 }
 
 export function detectMcpClients(options?: ClientPathOptions): readonly McpClientStatus[] {
-  return MCP_CLIENT_IDS.map((id) => {
-    const configPath = getClientConfigPath(id, options);
+  return MCP_CLIENT_IDS.flatMap((id) => {
+    let configPath: string;
+    try {
+      configPath = getClientConfigPath(id, options);
+    } catch (error) {
+      if (error instanceof InvalidOmpProfileError) return [];
+      throw error;
+    }
     const configExists = existsSync(configPath);
     let registered = false;
     if (configExists) {
@@ -172,7 +178,7 @@ export function detectMcpClients(options?: ClientPathOptions): readonly McpClien
         }
       }
     }
-    return { id, label: getMcpClientLabel(id), configPath, configExists, registered };
+    return [{ id, label: getMcpClientLabel(id), configPath, configExists, registered }];
   });
 }
 
