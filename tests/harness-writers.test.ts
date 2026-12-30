@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 describe("Native Harness Session Writers & Importer", () => {
-  it("writes redacted native sessions across OMP, Codex, Claude, and Modu JSONL without altering foreign files", () => {
+  it("writes redacted native sessions across OMP, Pi, Senpi, Codex, Claude, and Modu JSONL without altering foreign files", () => {
     const root = makeTempDir();
     const fakeHome = join(root, "home");
     const cfgDir = join(root, "cfg");
@@ -45,6 +45,8 @@ describe("Native Harness Session Writers & Importer", () => {
     const codexForeignDir = join(fakeHome, ".codex", "sessions", "2026", "12", "14");
     const claudeForeignDir = join(fakeHome, ".claude", "projects", "-tmp-foreign");
     mkdirSync(ompForeignDir, { recursive: true });
+    for (const name of [".pi", ".senpi"])
+      mkdirSync(join(fakeHome, name, "agent"), { recursive: true });
     mkdirSync(codexForeignDir, { recursive: true });
     mkdirSync(claudeForeignDir, { recursive: true });
 
@@ -67,7 +69,7 @@ describe("Native Harness Session Writers & Importer", () => {
     });
 
     const sid = newSessionId();
-    const cwd = join(realpathSync.native(tmpdir()), "한글 프로젝트", "test_v1.0");
+    const cwd = join(realpathSync.native(tmpdir()), "한글 프로젝트", "작업_폴더.local");
     mkdirSync(cwd, { recursive: true });
     const session = store.createSession({ id: sid, title: "하네스 테스트", cwd });
     const usage = { inputTokens: 120, outputTokens: 80, totalTokens: 200 };
@@ -96,7 +98,13 @@ describe("Native Harness Session Writers & Importer", () => {
     expect(byTarget.get("claude")?.ok).toBe(true);
     expect(byTarget.get("modu-jsonl")?.ok).toBe(true);
     const ompPath = byTarget.get("omp")?.filePath ?? "";
-    expect(basename(dirname(ompPath))).toBe("-tmp-한글 프로젝트-test_v1.0");
+    expect(basename(dirname(ompPath))).toBe("-tmp-한글 프로젝트-작업_폴더.local");
+    for (const target of ["pi", "senpi"] as const) {
+      const folder = basename(dirname(byTarget.get(target)?.filePath ?? ""));
+      expect(folder).toStartWith("--");
+      expect(folder).toEndWith("-한글 프로젝트-작업_폴더.local--");
+      expect(folder).not.toContain(":");
+    }
     const ids = readFileSync(ompPath, "utf8")
       .trim()
       .split(/\r?\n/)
@@ -146,7 +154,7 @@ describe("Native Harness Session Writers & Importer", () => {
     expect(readFileSync(foreignClaude, "utf8")).toBe('{"type":"user","sessionId":"foreign123"}\n');
 
     // Secret Shield masked API key across every generated file and importer recovers both turns
-    for (const target of ["omp", "codex", "claude", "modu-jsonl"] as const) {
+    for (const target of ["omp", "pi", "senpi", "codex", "claude", "modu-jsonl"] as const) {
       const path = byTarget.get(target)?.filePath ?? "";
       expect(existsSync(path)).toBe(true);
       const raw = readFileSync(path, "utf8");

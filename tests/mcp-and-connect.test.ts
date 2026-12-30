@@ -153,10 +153,10 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     mkdirSync(join(fakeHome, ".codex"), { recursive: true });
     mkdirSync(join(fakeHome, ".cursor"), { recursive: true });
     mkdirSync(join(fakeHome, ".omp", "agent"), { recursive: true });
-    writeFileSync(
-      codexPath,
-      'model = "gpt-5"\r\n\r\n[mcp_servers.existing]\r\ncommand = "echo"\r\nargs = ["ok"]\r\n',
-    );
+    const foreignModel = `model = "${crypto.randomUUID()}"`;
+    const originalToml =
+      foreignModel + '\r\n\r\n[mcp_servers.existing]\r\ncommand = "echo"\r\nargs = ["ok"]\r\n';
+    writeFileSync(codexPath, originalToml);
     writeFileSync(
       cursorPath,
       "\uFEFF" + JSON.stringify({ mcpServers: { existing: { command: "echo", args: ["hi"] } } }),
@@ -168,7 +168,9 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     connectMcpClient("claude-code", opts);
 
     const codexToml = readFileSync(codexPath, "utf8");
-    expect(codexToml).toContain('model = "gpt-5"');
+    expect(codexToml).toContain(foreignModel);
+    expect(codexToml).toStartWith(originalToml);
+    expect(codexToml).not.toMatch(/(?<!\r)\n/);
     expect(codexToml).toContain("[mcp_servers.existing]");
     expect(codexToml).toContain("[mcp_servers.modutomation]");
     expect(existsSync(`${codexPath}.modutomation.bak`)).toBe(true);
@@ -233,6 +235,7 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     const codexAfter = readFileSync(codexPath, "utf8");
     expect(codexAfter).toContain("[mcp_servers.existing]");
     expect(codexAfter).not.toContain("[mcp_servers.modutomation]");
+    expect(codexAfter).toBe(originalToml);
 
     disconnectMcpClient("omp", opts);
     expect(existsSync(ompAssets.agentPath)).toBe(false);
