@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { z } from "zod";
 import { runInstallCliCommand, runStatusCommand } from "../src/cli/commands-2cli.ts";
 import { runChatCommand } from "../src/cli/commands-chat.ts";
@@ -38,7 +38,7 @@ let sampleFile = "";
 
 beforeAll(() => {
   tempDir = mkdtempSync(join(tmpdir(), "modu-2cli-test-"));
-  binDir = join(tempDir, "bin");
+  binDir = join(tempDir, "한글 공간 %TEMP% & ^ bin");
   sampleFile = join(tempDir, "note.txt");
   writeFileSync(sampleFile, "샘플 파일 내용\n", "utf8");
 
@@ -124,7 +124,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
     expect(classifyExitCode(new Error("boom"))).toBe(EXIT_CODE.ERROR);
   });
 
-  it("installs and uninstalls executable modu shims cleanly", () => {
+  it("installs and reinstalls both commands, runs help and status from each shell, protects foreign files and uninstalls", () => {
     const outChunks: string[] = [];
     const origWrite = process.stdout.write.bind(process.stdout);
     process.stdout.write = (chunk: string | Uint8Array): boolean => {
@@ -135,18 +135,65 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
       runInstallCliCommand(["--bin-dir", binDir, "--json"]);
       const installed = InstallSchema.parse(JSON.parse(outChunks.join("")));
       expect(installed.action).toBe("installed");
-      expect(existsSync(join(binDir, "modu"))).toBe(true);
-      expect(existsSync(join(binDir, "modutomation"))).toBe(true);
-
+      const windows = process.platform === "win32";
+      const names = ["modu", "modutomation"];
+      const targets = names.map((name) => join(binDir, windows ? name + ".cmd" : name));
+      expect(installed.files).toEqual(targets);
+      for (const file of targets) expect(existsSync(file)).toBe(true);
+      runInstallCliCommand(["--bin-dir", binDir, "--json"]);
+      const configDir = join(tempDir, "설정 & 테스트 ^ %TEMP%");
+      const env = {
+        ...process.env,
+        PATH: [binDir, process.env["PATH"]].join(delimiter),
+        MODUTOMATION_CONFIG_DIR: configDir,
+      };
+      const shells = windows ? ["cmd.exe", "powershell.exe", "pwsh.exe"] : ["sh"];
+      for (const shell of shells) {
+        for (const name of names) {
+          const command = name === "modu" ? name + " --help" : name + " status --json";
+          const args =
+            shell === "sh"
+              ? ["-c", command]
+              : shell === "cmd.exe"
+                ? ["/d", "/c", command]
+                : [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " +
+                      command +
+                      "; exit $LASTEXITCODE",
+                  ];
+          const result = Bun.spawnSync([shell, ...args], { cwd: binDir, env });
+          expect(result.exitCode, shell + " " + result.stderr.toString()).toBe(0);
+          const output = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+          if (name === "modu") expect(output).toMatch(/[가-힣]/);
+          else
+            expect(JSON.parse(output)).toMatchObject({
+              ok: true,
+              service: "modutomation",
+              configDir,
+            });
+        }
+      }
       outChunks.length = 0;
       runInstallCliCommand(["--bin-dir", binDir, "--uninstall", "--json"]);
       const removed = InstallSchema.parse(JSON.parse(outChunks.join("")));
       expect(removed.action).toBe("uninstalled");
-      expect(existsSync(join(binDir, "modu"))).toBe(false);
+      for (const file of targets) expect(existsSync(file)).toBe(false);
+      const foreign = join(binDir, windows ? "modutomation.cmd" : "modutomation");
+      writeFileSync(foreign, "existing command");
+      for (const args of [[], ["--uninstall"]]) {
+        expect(() => runInstallCliCommand(["--bin-dir", binDir, ...args])).toThrow(
+          ModuValidationError,
+        );
+        expect(readFileSync(foreign, "utf8")).toBe("existing command");
+        expect(existsSync(join(binDir, windows ? "modu.cmd" : "modu"))).toBe(false);
+      }
     } finally {
       process.stdout.write = origWrite;
     }
-  });
+  }, 30000);
 
   it("handles REPL slash commands and multi-turn queries via injected IO", async () => {
     const inputs = ["/model modu/adot", "/mode quality", "안녕 REPL", "/session", "/exit"];
@@ -199,7 +246,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
   });
 
   it("runs subprocess CLI offline commands (non-TTY help, status --json, auth init-key, bad file exit code 2)", () => {
-    const helpRes = Bun.spawnSync(["bun", "src/cli.ts"], {
+    const helpRes = Bun.spawnSync([process.execPath, "src/cli.ts"], {
       cwd: join(import.meta.dir, ".."),
       stdin: new Uint8Array(),
     });
@@ -207,7 +254,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
     expect(helpRes.stdout.toString()).toContain("Usage:");
 
     const keyRes = Bun.spawnSync(
-      ["bun", "src/cli.ts", "--config-dir", tempDir, "auth", "init-key", "--json"],
+      [process.execPath, "src/cli.ts", "--config-dir", tempDir, "auth", "init-key", "--json"],
       { cwd: join(import.meta.dir, "..") },
     );
     expect(keyRes.exitCode).toBe(0);
@@ -215,13 +262,13 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
 
     const badFileRes = Bun.spawnSync(
       [
-        "bun",
+        process.execPath,
         "src/cli.ts",
         "--config-dir",
         tempDir,
         "ask",
         "-f",
-        "/no/such/file.txt",
+        join(tempDir, "missing.txt"),
         "--json",
         "hi",
       ],

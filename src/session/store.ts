@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { ensurePrivateDir, checkPrivateFile } from "../core/private-fs.ts";
 import { dirname } from "node:path";
 import {
   newSessionId,
@@ -29,11 +29,17 @@ export class SessionStore {
 
   constructor(dbPath: string) {
     if (dbPath !== ":memory:") {
-      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+      ensurePrivateDir(dirname(dbPath));
+      for (const suffix of ["", "-wal", "-shm", "-journal"]) checkPrivateFile(dbPath + suffix);
     }
     this.db = new Database(dbPath);
-    initializeSessionSchema(this.db);
-    this.links = new SessionLinksRepo(this.db);
+    try {
+      initializeSessionSchema(this.db);
+      this.links = new SessionLinksRepo(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   close(): void {

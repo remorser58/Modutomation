@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { z } from "zod";
-import { atomicWriteText } from "../core/config.ts";
+import { atomicWriteText, checkPrivateFile } from "../core/private-fs.ts";
 
 const StoredCookieSchema = z.object({
   name: z.string().min(1),
@@ -223,14 +223,8 @@ export class CookieJar {
   clear(): void {
     this.cookies.clear();
     if (this.filePath && existsSync(this.filePath)) {
-      try {
-        unlinkSync(this.filePath);
-      } catch (err) {
-        if (err instanceof Error) {
-          return;
-        }
-        throw err;
-      }
+      checkPrivateFile(this.filePath);
+      unlinkSync(this.filePath);
     }
   }
 
@@ -246,9 +240,10 @@ export class CookieJar {
     if (!this.filePath || !existsSync(this.filePath)) {
       return;
     }
+    checkPrivateFile(this.filePath);
     try {
       const raw = readFileSync(this.filePath, "utf8");
-      const checked = CookieFileSchema.safeParse(JSON.parse(raw));
+      const checked = CookieFileSchema.safeParse(JSON.parse(raw.trim()));
       if (!checked.success) {
         return;
       }

@@ -1,5 +1,6 @@
 import { version } from "../../package.json";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync } from "node:fs";
+import { checkPrivateFile, ensurePrivateDir } from "../core/private-fs.ts";
 import { dirname, join } from "node:path";
 import { generateUuidV7, type SessionId, type TokenUsage } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
@@ -21,8 +22,9 @@ export type ClaudeMirrorTurnInput = {
 export function writeClaudeSessionTurn(input: ClaudeMirrorTurnInput): HarnessLinkRecord {
   const filePath =
     input.existingLink?.filePath ||
-    join(input.rootDir, "projects", encodeCwdPath(input.cwd), `${input.sessionId}.jsonl`);
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    join(input.rootDir, "projects", encodeCwdPath(input.cwd, "claude"), `${input.sessionId}.jsonl`);
+  ensurePrivateDir(dirname(filePath));
+  checkPrivateFile(filePath);
 
   const parentUuid = input.existingLink?.lastEntryId || null;
   const userUuid = generateUuidV7();
@@ -82,7 +84,11 @@ export function writeClaudeSessionTurn(input: ClaudeMirrorTurnInput): HarnessLin
     JSON.stringify(assistantEvent),
     JSON.stringify(lastPromptEvent),
   ];
-  appendFileSync(filePath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+  appendFileSync(filePath, `${lines.join("\n")}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: input.existingLink ? "a" : "ax",
+  });
 
   return {
     sessionId: input.sessionId,

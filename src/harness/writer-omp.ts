@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { checkPrivateFile, ensurePrivateDir } from "../core/private-fs.ts";
 import { dirname, join } from "node:path";
 import {
   generateUuidV7,
@@ -12,6 +13,7 @@ import { encodeCwdPath } from "./paths.ts";
 export type OmpMirrorTurnInput = {
   readonly target: Extract<HarnessTarget, "omp" | "senpi" | "pi">;
   readonly rootDir: string;
+  readonly homeDir?: string | undefined;
   readonly sessionId: SessionId;
   readonly title: string;
   readonly cwd: string;
@@ -29,7 +31,7 @@ function sanitizeTimestampForFilename(iso: string): string {
 }
 
 function shortHexId(): string {
-  return generateUuidV7().replaceAll("-", "").slice(0, 8);
+  return generateUuidV7().replaceAll("-", "").slice(-8);
 }
 
 export function writeOmpSessionTurn(input: OmpMirrorTurnInput): HarnessLinkRecord {
@@ -38,11 +40,12 @@ export function writeOmpSessionTurn(input: OmpMirrorTurnInput): HarnessLinkRecor
     join(
       input.rootDir,
       "sessions",
-      encodeCwdPath(input.cwd),
+      encodeCwdPath(input.cwd, input.target, input.homeDir),
       `${sanitizeTimestampForFilename(input.timestampIso)}_${input.sessionId}.jsonl`,
     );
 
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+  ensurePrivateDir(dirname(filePath));
+  checkPrivateFile(filePath);
   const lines: string[] = [];
   let parentId = input.existingLink?.lastEntryId || "";
 
@@ -114,7 +117,11 @@ export function writeOmpSessionTurn(input: OmpMirrorTurnInput): HarnessLinkRecor
   };
 
   lines.push(JSON.stringify(userLine), JSON.stringify(assistantLine));
-  appendFileSync(filePath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+  appendFileSync(filePath, `${lines.join("\n")}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: input.existingLink ? "a" : "ax",
+  });
 
   return {
     sessionId: input.sessionId,

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { extractCookieFromCurl, getAuthGuide } from "../auth/curl-import.ts";
-import { atomicWriteText } from "../core/config.ts";
+import { atomicWriteText, checkPrivateFile } from "../core/private-fs.ts";
 import { ModuValidationError } from "../core/errors.ts";
 import { PROVIDER_IDS, type ProviderId } from "../core/types.ts";
 import {
@@ -81,6 +81,7 @@ export async function runAuthCommand(runtime: ModuRuntime, argv: readonly string
       },
     });
     const keyPath = join(runtime.configDir, "owner.key");
+    checkPrivateFile(keyPath);
     let created = false;
     let token = "";
     if (existsSync(keyPath) && !parsed.values.force) {

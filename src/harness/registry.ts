@@ -106,6 +106,7 @@ export class HarnessMirrorService implements HarnessMirrorPort {
         return writeOmpSessionTurn({
           target,
           rootDir,
+          homeDir: this.pathOptions.homeDir,
           sessionId: input.sessionId,
           title: input.title,
           cwd: input.cwd,

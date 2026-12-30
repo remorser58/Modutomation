@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
+import { userHome } from "../core/home.ts";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { atomicWriteText } from "../core/config.ts";
+import { atomicWriteText, checkPrivateFile } from "../core/private-fs.ts";
 import { ModuConfigError } from "../core/errors.ts";
 import { assertNever } from "../core/types.ts";
+import { resolveOmpAgentRoot } from "../harness/paths.ts";
 import { hasCodexMcpServer, removeCodexMcpServer, upsertCodexMcpServer } from "./codex-toml.ts";
 import { installOmpAssets, removeOmpAssets } from "./omp-assets.ts";
 
@@ -73,22 +74,13 @@ export function getClientConfigPath(id: McpClientId, options?: ClientPathOptions
   if (options?.overridePath?.trim()) {
     return resolve(options.overridePath.trim());
   }
-  const home = options?.homeDir?.trim() || homedir();
+  const home = options?.homeDir?.trim() || userHome();
   const env = options?.env ?? process.env;
   const platform = options?.platform ?? process.platform;
 
   switch (id) {
-    case "omp": {
-      const explicitAgentDir = env["PI_CODING_AGENT_DIR"]?.trim();
-      if (explicitAgentDir) {
-        return join(explicitAgentDir, "mcp.json");
-      }
-      const configRoot = env["PI_CONFIG_DIR"]?.trim() || join(home, ".omp");
-      const profile = (env["OMP_PROFILE"] ?? env["PI_PROFILE"])?.trim();
-      return profile
-        ? join(configRoot, "profiles", profile, "agent", "mcp.json")
-        : join(configRoot, "agent", "mcp.json");
-    }
+    case "omp":
+      return join(resolveOmpAgentRoot(home, env), "mcp.json");
     case "codex":
       return join(env["CODEX_HOME"]?.trim() || join(home, ".codex"), "config.toml");
     case "claude-code":
@@ -109,7 +101,7 @@ export function getClientConfigPath(id: McpClientId, options?: ClientPathOptions
     case "cursor":
       return join(home, ".cursor", "mcp.json");
     case "gemini-cli":
-      return join(home, ".gemini", "settings.json");
+      return join(env["GEMINI_CLI_HOME"]?.trim() || home, ".gemini", "settings.json");
     case "antigravity":
       return join(home, ".gemini", "antigravity", "mcp_config.json");
     default:
@@ -121,7 +113,7 @@ export function buildStdioCommandEntry(options?: ClientPathOptions): {
   readonly command: string;
   readonly args: readonly string[];
 } {
-  const bunPath = options?.bunPath?.trim() || Bun.which("bun") || process.execPath;
+  const bunPath = options?.bunPath?.trim() || process.execPath;
   const root = resolve(options?.projectRoot ?? DEFAULT_PROJECT_ROOT);
   const cliPath = join(root, "src", "cli.ts");
   const args = options?.configDir?.trim()
@@ -134,6 +126,7 @@ function readJsonObject(configPath: string): {
   readonly obj: Record<string, unknown>;
   readonly raw: string | null;
 } {
+  checkPrivateFile(configPath);
   if (!existsSync(configPath)) {
     return { obj: {}, raw: null };
   }
@@ -144,7 +137,7 @@ function readJsonObject(configPath: string): {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(trimmed);
   } catch (err) {
     throw new ModuConfigError(
       `Invalid JSON in ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
@@ -194,11 +187,12 @@ export function connectMcpClient(
   const entry = buildStdioCommandEntry(options);
 
   if (id === "codex") {
+    checkPrivateFile(configPath);
     const existing = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
     let backupPath: string | undefined;
     if (existing) {
       backupPath = `${configPath}.modutomation.bak`;
-      writeFileSync(backupPath, existing, { encoding: "utf8", mode: 0o600 });
+      atomicWriteText(backupPath, existing);
     }
     const updated = upsertCodexMcpServer(existing, entry);
     atomicWriteText(configPath, updated, 0o600);
@@ -215,7 +209,7 @@ export function connectMcpClient(
   let backupPath: string | undefined;
   if (raw !== null) {
     backupPath = `${configPath}.modutomation.bak`;
-    writeFileSync(backupPath, raw, { encoding: "utf8", mode: 0o600 });
+    atomicWriteText(backupPath, raw, 0o600);
   }
   const serverEntry =
     id === "omp"
@@ -244,6 +238,7 @@ export function disconnectMcpClient(
   }
 
   if (id === "codex") {
+    checkPrivateFile(configPath);
     const raw = readFileSync(configPath, "utf8");
     const res = removeCodexMcpServer(raw);
     if (res.removed) {

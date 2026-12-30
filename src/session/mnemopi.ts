@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { userHome } from "../core/home.ts";
+import { extname, isAbsolute, join, parse } from "node:path";
+import { rejectWindowsLinks } from "../core/private-fs.ts";
 
 export const MNEMOPI_WRITER_ENV = "OMATION_MEMORY_WRITER";
 const DEFAULT_WRITER_NAME = "omation-memory";
@@ -33,8 +34,13 @@ export type MneMopiWriterTarget =
   | { readonly kind: "invalid"; readonly reason: string }
   | { readonly kind: "ready"; readonly path: string };
 
+const WINDOWS_EXTENSIONS = [".exe", ".ts", ".js", ".py", ".cmd", ".bat"];
 function isExecutableFile(path: string): boolean {
   try {
+    if (process.platform === "win32") {
+      rejectWindowsLinks(path);
+      return WINDOWS_EXTENSIONS.includes(extname(path).toLowerCase()) && statSync(path).isFile();
+    }
     if (!statSync(path).isFile()) {
       return false;
     }
@@ -57,7 +63,11 @@ export function resolveMneMopiWriter(options?: {
   }
   if (configured !== undefined) {
     const candidate = configured.trim();
-    if (!candidate || !isAbsolute(candidate)) {
+    if (
+      !candidate ||
+      !isAbsolute(candidate) ||
+      (process.platform === "win32" && parse(candidate).root.length < 2)
+    ) {
       return {
         kind: "invalid",
         reason: `${MNEMOPI_WRITER_ENV} must be an absolute executable path or off`,
@@ -66,15 +76,16 @@ export function resolveMneMopiWriter(options?: {
     if (!isExecutableFile(candidate)) {
       return {
         kind: "invalid",
-        reason: `${MNEMOPI_WRITER_ENV} does not point to an executable file`,
+        reason: `${MNEMOPI_WRITER_ENV} does not point to an executable file${process.platform === "win32" ? " (" + WINDOWS_EXTENSIONS.join(", ") + ")" : ""}`,
       };
     }
     return { kind: "ready", path: candidate };
   }
-  const home = options?.homeDir?.trim() || homedir();
+  const home = options?.homeDir?.trim() || userHome();
   const installed = join(home, ".local", "bin", DEFAULT_WRITER_NAME);
-  if (isExecutableFile(installed)) {
-    return { kind: "ready", path: installed };
+  for (const ext of process.platform === "win32" ? WINDOWS_EXTENSIONS : [""]) {
+    const path = installed + ext;
+    if (isExecutableFile(path)) return { kind: "ready", path };
   }
   return { kind: "missing" };
 }
@@ -129,13 +140,18 @@ export function writeMneMopiTurn(
       options.timeoutMs > 0
         ? options.timeoutMs
         : DEFAULT_TIMEOUT_MS;
-    const result = spawnSync(target.path, [], {
-      input: Buffer.from(body, "utf8"),
-      shell: false,
-      stdio: ["pipe", "ignore", "ignore"],
-      timeout: timeoutMs,
-      windowsHide: true,
-    });
+    const windows = process.platform === "win32";
+    const result = spawnSync(
+      windows ? process.execPath : target.path,
+      windows ? [join(import.meta.dir, "windows-writer.ts"), target.path] : [],
+      {
+        input: Buffer.from(body, "utf8"),
+        shell: false,
+        stdio: ["pipe", "ignore", "ignore"],
+        timeout: timeoutMs,
+        windowsHide: true,
+      },
+    );
     if (!result.error && result.status === 0) {
       return;
     }

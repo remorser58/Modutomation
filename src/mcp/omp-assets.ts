@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { userHome } from "../core/home.ts";
 import { dirname, join } from "node:path";
-import { atomicWriteText } from "../core/config.ts";
+import { atomicWriteText, checkPrivateFile } from "../core/private-fs.ts";
 
 export const OMP_MANAGED_MARKER = "managed-by: modutomation connect omp";
 
@@ -9,7 +9,7 @@ export function getOmpAssetPaths(options?: {
   readonly mcpConfigPath: string;
   readonly homeDir?: string | undefined;
 }): { readonly agentPath: string; readonly skillPath: string } {
-  const home = options?.homeDir?.trim() || homedir();
+  const home = options?.homeDir?.trim() || userHome();
   const baseDir = options?.mcpConfigPath
     ? dirname(options.mcpConfigPath)
     : join(home, ".omp", "agent");
@@ -60,7 +60,7 @@ function writeManagedAsset(
   targetPath: string,
   content: string,
 ): { readonly backupPath?: string | undefined } {
-  mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
+  checkPrivateFile(targetPath);
   let backupPath: string | undefined;
   if (existsSync(targetPath)) {
     const existing = readFileSync(targetPath, "utf8");
@@ -69,7 +69,7 @@ function writeManagedAsset(
     }
     if (!existing.includes(OMP_MANAGED_MARKER)) {
       backupPath = `${targetPath}.modutomation.bak`;
-      writeFileSync(backupPath, existing, { encoding: "utf8", mode: 0o600 });
+      atomicWriteText(backupPath, existing);
     }
   }
   atomicWriteText(targetPath, content, 0o600);
@@ -92,6 +92,7 @@ export function installOmpAssets(
 export function removeOmpAssets(mcpConfigPath: string, homeDir?: string): void {
   const paths = getOmpAssetPaths({ mcpConfigPath, homeDir });
   for (const p of [paths.agentPath, paths.skillPath]) {
+    checkPrivateFile(p);
     if (existsSync(p) && readFileSync(p, "utf8").includes(OMP_MANAGED_MARKER)) {
       rmSync(p, { force: true });
     }

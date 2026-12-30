@@ -1,16 +1,9 @@
-import { randomBytes } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { z } from "zod";
 import { ModuConfigError } from "./errors.ts";
+import { userHome } from "./home.ts";
+import { atomicWriteText, checkPrivateFile, ensurePrivateDir } from "./private-fs.ts";
 import { HARNESS_MIRROR_MODES, HARNESS_TARGETS, PROVIDER_IDS } from "./types.ts";
 
 export const ModuConfigSchema = z
@@ -53,7 +46,7 @@ export function resolveConfigDir(options?: {
   if (fromEnv) {
     return resolve(fromEnv);
   }
-  const home = options?.homeDir?.trim() || homedir();
+  const home = options?.homeDir?.trim() || userHome();
   const platform = options?.platform ?? process.platform;
   if (platform === "win32") {
     const appData = env["APPDATA"]?.trim() || join(home, "AppData", "Roaming");
@@ -63,37 +56,17 @@ export function resolveConfigDir(options?: {
   return join(xdg, "modutomation");
 }
 
-export function atomicWriteText(filePath: string, content: string, mode = 0o600): void {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = join(dir, `.modu-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-  try {
-    writeFileSync(tmpPath, content, { encoding: "utf8", mode });
-    renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      if (existsSync(tmpPath)) {
-        unlinkSync(tmpPath);
-      }
-    } catch {
-      // no-excuse-ok: catch (cleanup failure after write failure should not hide original error)
-    }
-    throw new ModuConfigError(
-      `Failed to write file atomically (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
-      { configPath: filePath, cause: err },
-    );
-  }
-}
-
 export function loadConfig(configDir: string): ModuConfig {
   const configPath = join(configDir, "config.json");
+  if (process.platform === "win32") ensurePrivateDir(configDir);
+  checkPrivateFile(configPath);
   if (!existsSync(configPath)) {
     return DEFAULT_CONFIG;
   }
   let parsedJson: unknown;
   try {
     const raw = readFileSync(configPath, "utf8");
-    parsedJson = JSON.parse(raw);
+    parsedJson = JSON.parse(raw.trim());
   } catch (err) {
     throw new ModuConfigError(
       `Invalid config JSON at ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
@@ -137,9 +110,9 @@ export function resolveGatewayApiKey(
     join(configDir, "owner.key"),
   ];
   for (const candidate of keyFileCandidates) {
-    if (!candidate || !existsSync(candidate)) {
-      continue;
-    }
+    if (!candidate) continue;
+    checkPrivateFile(candidate);
+    if (!existsSync(candidate)) continue;
     try {
       const token = readFileSync(candidate, "utf8").trim();
       if (token) {

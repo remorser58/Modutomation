@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { userHome } from "../core/home.ts";
 import { assertNever, type HarnessMirrorMode, type HarnessTarget } from "../core/types.ts";
 
 export type HarnessPathOptions = {
@@ -11,19 +12,53 @@ export type HarnessPathOptions = {
   readonly rootOverrides?: Partial<Readonly<Record<HarnessTarget, string>>> | undefined;
 };
 
-export function encodeCwdPath(cwd: string): string {
-  const normalized = resolve(cwd).replace(/[\\/:]/g, "-");
-  return normalized.startsWith("-") ? normalized : `-${normalized}`;
+function canonical(path: string): string {
+  const absolute = resolve(path);
+  const resolved = existsSync(absolute) ? realpathSync.native(absolute) : absolute;
+  if (process.platform !== "win32" || !resolved.startsWith("\\\\?\\")) return resolved;
+  const rest = resolved.slice(4);
+  return /^UNC\\/i.test(rest) ? "\\\\" + rest.slice(4) : rest;
 }
 
-function resolveOmpAgentRoot(home: string, env: Record<string, string | undefined>): string {
-  const explicit = env["PI_CODING_AGENT_DIR"]?.trim();
-  if (explicit) {
-    return resolve(explicit);
+export function encodeCwdPath(
+  cwd: string,
+  target: "omp" | "senpi" | "pi" | "claude",
+  home = userHome(),
+): string {
+  const path = canonical(cwd);
+  if (target === "claude") {
+    const normalized = path.normalize("NFC");
+    const sanitized = normalized.replace(/[^a-zA-Z0-9]/g, "-");
+    // Claude Agent SDK limits a component to 200 characters before its base36 suffix.
+    if (sanitized.length <= 200) return sanitized;
+    let hash = 0;
+    for (let i = 0; i < normalized.length; i += 1)
+      hash = (31 * hash + normalized.charCodeAt(i)) | 0;
+    return sanitized.slice(0, 200) + "-" + Math.abs(hash).toString(36);
   }
-  const configRoot = env["PI_CONFIG_DIR"]?.trim() || join(home, ".omp");
+  const encode = (value: string) => value.replace(/[\\/:]/g, "-");
+  if (target === "omp") {
+    // OMP checks TEMP before home because Windows normally nests one inside the other.
+    const tempRelative = relative(canonical(tmpdir()), path);
+    if (!tempRelative.startsWith("..") && !isAbsolute(tempRelative))
+      return tempRelative ? "-tmp-" + encode(tempRelative) : "-tmp";
+    const homeRelative = relative(canonical(home), path);
+    if (!homeRelative.startsWith("..") && !isAbsolute(homeRelative))
+      return "-" + encode(homeRelative);
+  }
+  return "--" + encode(path.replace(/^[/\\]/, "")) + "--";
+}
+
+export function resolveOmpAgentRoot(home: string, env: Record<string, string | undefined>): string {
   const profile = (env["OMP_PROFILE"] ?? env["PI_PROFILE"])?.trim();
-  return profile ? join(configRoot, "profiles", profile, "agent") : join(configRoot, "agent");
+  const configRoot = join(home, env["PI_CONFIG_DIR"]?.trim() || ".omp");
+  if (profile && profile !== "default") {
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) || profile.endsWith("."))
+      throw new Error("Invalid OMP profile");
+    return join(configRoot, "profiles", profile, "agent");
+  }
+  const explicit = env["PI_CODING_AGENT_DIR"]?.trim();
+  return explicit ? resolve(explicit) : join(configRoot, "agent");
 }
 
 export function resolveHarnessRoot(target: HarnessTarget, options: HarnessPathOptions): string {
@@ -34,7 +69,7 @@ export function resolveHarnessRoot(target: HarnessTarget, options: HarnessPathOp
   if (options.mirrorMode === "mirror") {
     return join(options.configDir, "harness-mirror", target);
   }
-  const home = options.homeDir?.trim() || homedir();
+  const home = options.homeDir?.trim() || userHome();
   const env = options.env ?? process.env;
 
   switch (target) {
@@ -47,7 +82,7 @@ export function resolveHarnessRoot(target: HarnessTarget, options: HarnessPathOp
     case "codex":
       return env["CODEX_HOME"]?.trim() ? resolve(env["CODEX_HOME"].trim()) : join(home, ".codex");
     case "claude":
-      return join(home, ".claude");
+      return resolve(env["CLAUDE_CONFIG_DIR"]?.trim() || join(home, ".claude")).normalize("NFC");
     case "modu-jsonl":
       return join(options.configDir, "sessions");
     default:
@@ -59,7 +94,7 @@ export function detectInstalledHarnesses(options: HarnessPathOptions): readonly 
   if (options.mirrorMode === "off") {
     return [];
   }
-  const home = options.homeDir?.trim() || homedir();
+  const home = options.homeDir?.trim() || userHome();
   const env = options.env ?? process.env;
   const detected: HarnessTarget[] = [];
 

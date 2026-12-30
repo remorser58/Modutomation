@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { atomicWriteText } from "../src/core/config.ts";
+import { atomicWriteText } from "../src/core/private-fs.ts";
 import { createGatewayApp } from "../src/gateway/app.ts";
 import { createModuRuntime, type ModuRuntime } from "../src/runtime.ts";
 

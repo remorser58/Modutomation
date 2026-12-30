@@ -1,6 +1,6 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { ensurePrivateDir, checkPrivateFile } from "../core/private-fs.ts";
 import { join } from "node:path";
 import type { ModuConfig } from "../core/config.ts";
 import { ModuProviderError, ModuSessionError } from "../core/errors.ts";
@@ -68,9 +68,12 @@ function acquireTurnLock(db: Database, sessionId: SessionId): Database | undefin
 
   // Keep the empty file in place. Unlinking it could give two writers different inodes.
   const dir = `${path}.turn-locks`;
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensurePrivateDir(dir);
   const key = createHash("sha256").update(sessionId).digest("hex");
-  const lock = new Database(join(dir, key));
+  const file = join(dir, key);
+  checkPrivateFile(file);
+  checkPrivateFile(file + "-journal");
+  const lock = new Database(file);
   try {
     lock.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;");
     return lock;

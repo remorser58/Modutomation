@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { ModuConfigSchema } from "../src/core/config.ts";
 import { newSessionId } from "../src/core/types.ts";
@@ -59,7 +67,9 @@ describe("Native Harness Session Writers & Importer", () => {
     });
 
     const sid = newSessionId();
-    const session = store.createSession({ id: sid, title: "하네스 테스트", cwd: "/tmp/myproj" });
+    const cwd = join(realpathSync.native(tmpdir()), "한글 프로젝트", "test_v1.0");
+    mkdirSync(cwd, { recursive: true });
+    const session = store.createSession({ id: sid, title: "하네스 테스트", cwd });
     const usage = { inputTokens: 120, outputTokens: 80, totalTokens: 200 };
 
     const res1 = mirror.mirrorTurn({
@@ -84,6 +94,30 @@ describe("Native Harness Session Writers & Importer", () => {
     expect(byTarget.get("codex")?.ok).toBe(true);
     expect(byTarget.get("claude")?.ok).toBe(true);
     expect(byTarget.get("modu-jsonl")?.ok).toBe(true);
+    const ompPath = byTarget.get("omp")?.filePath ?? "";
+    expect(basename(dirname(ompPath))).toBe("-tmp-한글 프로젝트-test_v1.0");
+    const ids = readFileSync(ompPath, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .slice(1)
+      .map((line) => z.object({ id: z.string() }).parse(JSON.parse(line)).id);
+    expect(new Set(ids).size).toBe(3);
+    expect(basename(dirname(byTarget.get("claude")?.filePath ?? ""))).toBe(
+      resolve(cwd)
+        .normalize("NFC")
+        .replace(/[^a-zA-Z0-9]/g, "-"),
+    );
+    const date = new Date("2026-12-15T04:30:00.000Z");
+    expect(dirname(byTarget.get("codex")?.filePath ?? "")).toBe(
+      join(
+        fakeHome,
+        ".codex",
+        "sessions",
+        String(date.getFullYear()),
+        String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0"),
+      ),
+    );
 
     // Append turn 2 to verify link reuse + incremental ordinals
     mirror.mirrorTurn({
@@ -127,15 +161,12 @@ describe("Native Harness Session Writers & Importer", () => {
       expect(store.listTurns(imported.id).length).toBe(4);
     }
 
-    // Real find-agent-sessions.py verification against isolated fakeHome
-    const finderPath = join(
-      homedir(),
-      ".gemini/config/plugins/omp-ulw/skills/coding-agent-sessions/scripts/find-agent-sessions.py",
-    );
-    if (existsSync(finderPath)) {
+    // An explicitly provided external reader can verify the isolated fixtures too.
+    const finderPath = process.env["MODUTOMATION_SESSION_FINDER"];
+    if (finderPath) {
       const proc = Bun.spawnSync({
         cmd: [
-          "python3",
+          process.platform === "win32" ? "python" : "python3",
           "-B",
           finderPath,
           "list",
@@ -148,7 +179,7 @@ describe("Native Harness Session Writers & Importer", () => {
           "--limit",
           "20",
         ],
-        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: fakeHome, LANG: "en_US.UTF-8" },
+        env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, PYTHONUTF8: "1" },
       });
       expect(proc.exitCode).toBe(0);
       const FinderSchema = z.object({

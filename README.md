@@ -86,6 +86,41 @@ bun run connect codex
 bun run connect claude-code
 ```
 
+### Windows (PowerShell 5.1·7 또는 명령 프롬프트)
+
+[Bun](https://bun.sh/)을 설치하고 새 터미널에서 저장소 폴더로 이동합니다. 아래 세 명령은 두 셸에서 같습니다.
+
+```powershell
+bun install --frozen-lockfile --ignore-scripts
+bun run start install-cli --json
+bun run start auth init-key
+```
+
+PowerShell에서 현재 터미널의 검색 경로를 추가하고 실행합니다. 파이프를 쓸 때는 보내는 쪽과 받는 쪽의 인코딩을 모두 UTF-8로 맞춥니다.
+
+```powershell
+$env:Path = (Join-Path $env:USERPROFILE '.local\bin') + ';' + $env:Path
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+modu --help
+modutomation status --json
+modu serve
+```
+
+명령 프롬프트에서는 다음과 같이 실행합니다.
+
+```bat
+set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+modu --help
+modutomation status --json
+modu serve
+```
+
+- 서버는 Ctrl+C로 종료합니다. 두 명령은 Bun과 이 저장소가 필요합니다. 새 터미널에서도 쓰려면 사용자 환경 변수 편집 창에서 `%USERPROFILE%\.local\bin`을 Path에 추가하세요. 제거하려면 저장소에서 `bun run start install-cli --uninstall`을 실행합니다.
+- 기본 키는 `%APPDATA%\modutomation\owner.key`에 있습니다. 설정·쿠키·SQLite 파일은 사용자 전용 권한으로 생성합니다. 다른 사용자가 접근할 수 있는 폴더나 연결 지점은 거부합니다. 권한 오류가 나면 PowerShell에서 `bun run start --config-dir (Join-Path $env:APPDATA 'modutomation-private') auth init-key`로 새 NTFS 폴더를 만들고 서버에도 같은 `--config-dir`을 지정하세요. 노출된 키와 쿠키는 폐기하고 다시 발급하세요.
+- 선택 기능인 대화 기록기는 `%USERPROFILE%\.local\bin`의 `omation-memory.ts`를 Bun으로 실행할 수 있습니다. `OMATION_MEMORY_WRITER`에 신뢰하는 기록기의 절대 경로를 지정하거나 `off`로 끌 수 있습니다.
+
+하네스 경로는 [OMP의 임시·홈·절대 경로 구분](https://github.com/can1357/oh-my-pi/blob/b417d79affbf235aa9f04d7e10bb83f5f01bda0a/packages/coding-agent/src/session/session-paths.ts#L92-L176), [Pi](https://github.com/badlogic/pi-mono/blob/6549fef836a13f6e9e8a073761c809616e5dd19a/packages/coding-agent/src/core/session-manager.ts#L592-L596)와 [Senpi의 절대 경로 규칙](https://github.com/code-yeongyu/senpi/blob/2de8007dbdf16000a7dd8b53b0018e89a03f2943/packages/coding-agent/src/core/session-manager.ts#L1132-L1137), [Codex CLI의 현지 날짜](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/rollout/src/recorder.rs#L1884-L1900), [Claude Agent SDK의 프로젝트 이름 규칙](https://github.com/anthropics/claude-agent-sdk-python/blob/6194733ee06e0a032d1c34afaafe0363d23aeb1e/src/claude_agent_sdk/_internal/sessions.py#L76-L159)을 따릅니다. 기존 세션은 최초 기록 위치에 이어 씁니다.
+
 ### Studio 연결
 
 브라우저에서 `http://127.0.0.1:8790`을 열고 로컬 API 키를 입력하세요. 독립 설치의 기본 파일은 `~/.config/modutomation/owner.key`이며, Bot Hub로 설치했다면 `~/.bothub/gateways/modu/owner.key`입니다. 사용자 지정 폴더나 별도 API 키를 설정했다면 그 게이트웨이의 값을 사용하세요. 입력한 키는 탭 메모리에서만 사용합니다. 사용을 마치면 **잠그기**를 누르세요.

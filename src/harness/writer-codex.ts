@@ -1,5 +1,6 @@
 import { version } from "../../package.json";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { checkPrivateFile, ensurePrivateDir } from "../core/private-fs.ts";
 import { dirname, join } from "node:path";
 import { generateUuidV7, type SessionId, type TokenUsage } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
@@ -19,13 +20,13 @@ export type CodexMirrorTurnInput = {
 };
 
 function buildCodexFilePath(rootDir: string, sessionId: SessionId, iso: string): string {
-  const date = new Date(Date.parse(iso) || Date.now());
-  const yyyy = String(date.getUTCFullYear());
-  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(date.getUTCDate()).padStart(2, "0");
-  const hh = String(date.getUTCHours()).padStart(2, "0");
-  const min = String(date.getUTCMinutes()).padStart(2, "0");
-  const ss = String(date.getUTCSeconds()).padStart(2, "0");
+  const date = new Date(iso);
+  const yyyy = String(date.getFullYear());
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const min = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
   return join(
     rootDir,
     "sessions",
@@ -40,7 +41,8 @@ export function writeCodexSessionTurn(input: CodexMirrorTurnInput): HarnessLinkR
   const filePath =
     input.existingLink?.filePath ||
     buildCodexFilePath(input.rootDir, input.sessionId, input.timestampIso);
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+  ensurePrivateDir(dirname(filePath));
+  checkPrivateFile(filePath);
 
   const lines: string[] = [];
   let ordinal = input.existingLink?.ordinal ?? 0;
@@ -113,7 +115,11 @@ export function writeCodexSessionTurn(input: CodexMirrorTurnInput): HarnessLinkR
     }),
   );
 
-  appendFileSync(filePath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+  appendFileSync(filePath, `${lines.join("\n")}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: input.existingLink ? "a" : "ax",
+  });
 
   return {
     sessionId: input.sessionId,
