@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { z } from "zod";
@@ -38,7 +38,7 @@ let sampleFile = "";
 
 beforeAll(() => {
   tempDir = mkdtempSync(join(tmpdir(), "modu-2cli-test-"));
-  binDir = join(tempDir, "한글 공간 %TEMP% & ^ bin");
+  binDir = join(tempDir, "한글 공간 % & ^ bin");
   sampleFile = join(tempDir, "note.txt");
   writeFileSync(sampleFile, "샘플 파일 내용\n", "utf8");
 
@@ -142,6 +142,23 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
       for (const file of targets) expect(existsSync(file)).toBe(true);
       runInstallCliCommand(["--bin-dir", binDir, "--json"]);
       const configDir = join(tempDir, "설정 & 테스트 ^ %TEMP%");
+      const cwd = join(tempDir, "한글 공간 %TEMP% & ^ bin");
+      if (windows) {
+        const rejected = Bun.spawnSync([
+          process.execPath,
+          "src/cli.ts",
+          "install-cli",
+          "--bin-dir",
+          cwd,
+        ]);
+        expect(rejected.exitCode).toBe(EXIT_CODE.USAGE);
+        expect(existsSync(cwd)).toBe(false);
+      }
+      mkdirSync(cwd);
+      if (windows) {
+        writeFileSync(join(cwd, "bun.exe"), "untrusted");
+        writeFileSync(join(cwd, "bun.cmd"), "@exit /b 1");
+      }
       const env = {
         ...process.env,
         PATH: [binDir, process.env["PATH"]].join(delimiter),
@@ -164,7 +181,7 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
                       command +
                       "; exit $LASTEXITCODE",
                   ];
-          const result = Bun.spawnSync([shell, ...args], { cwd: binDir, env });
+          const result = Bun.spawnSync([shell, ...args], { cwd, env });
           expect(result.exitCode, shell + " " + result.stderr.toString()).toBe(0);
           const output = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
           if (name === "modu") expect(output).toMatch(/[가-힣]/);

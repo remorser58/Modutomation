@@ -205,13 +205,20 @@ export function runInstallCliCommand(argv: readonly string[]): void {
   }
   const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../cli.ts");
   const windows = process.platform === "win32";
+  if (windows && !parsed.values.uninstall && /%[^%]+%/.test(binDir)) {
+    throw new ModuValidationError(
+      "PowerShell이 .cmd 실행 전에 경로의 %이름%을 환경 변수로 바꿉니다. --bin-dir로 다른 폴더를 선택하세요.",
+      { field: "bin-dir" },
+    );
+  }
   const commands = ["modu", "modutomation"];
   const names = commands.map((name) => (windows ? name + ".cmd" : name));
   // cmd reads batch source in the console code page and expands percent signs even in quotes.
+  // The import URL is determined at install time and must survive the caller's shell encoding.
   const url = Buffer.from(pathToFileURL(cliEntry).href).toString("base64");
   const shim = windows
     ? Buffer.from(
-        `@setlocal DisableDelayedExpansion\r\n@set "NoDefaultCurrentDirectoryInExePath=1"\r\n@bun -e "await (await import(Buffer.from('${url}','base64').toString())).runCli(Bun.argv.slice(1))" -- %*\r\n`,
+        `@setlocal DisableDelayedExpansion\r\n@set "NoDefaultCurrentDirectoryInExePath=1"\r\n@bun.exe -e "await (await import(Buffer.from('${url}','base64').toString())).runCli(Bun.argv.slice(1))" -- %*\r\n`,
         "ascii",
       )
     : Buffer.from(`#!/bin/sh\nexec bun '${shellEscapeSingle(cliEntry)}' "$@"\n`);

@@ -115,6 +115,7 @@ modutomation status --json
 modu serve
 ```
 
+- Windows에서 실행 명령을 설치할 폴더 이름에 `%이름%`이 들어가면 PowerShell이 변수로 해석합니다. 이 경우 `bun run start install-cli --bin-dir <다른 폴더>`로 변경하고 해당 폴더를 Path에 추가하세요.
 - 서버는 Ctrl+C로 종료합니다. 두 명령은 Bun과 이 저장소가 필요합니다. 새 터미널에서도 쓰려면 사용자 환경 변수 편집 창에서 `%USERPROFILE%\.local\bin`을 Path에 추가하세요. 제거하려면 저장소에서 `bun run start install-cli --uninstall`을 실행합니다.
 - 기본 키는 `%APPDATA%\modutomation\owner.key`에 있습니다. 설정·쿠키·SQLite 파일은 사용자 전용 권한으로 생성합니다. 다른 사용자가 접근할 수 있는 폴더나 연결 지점은 거부합니다. 권한 오류가 나면 PowerShell에서 `bun run start --config-dir (Join-Path $env:APPDATA 'modutomation-private') auth init-key`로 새 NTFS 폴더를 만들고 서버에도 같은 `--config-dir`을 지정하세요. 노출된 키와 쿠키는 폐기하고 다시 발급하세요.
 - 선택 기능인 대화 기록기는 `%USERPROFILE%\.local\bin`의 `omation-memory.ts`를 Bun으로 실행할 수 있습니다. `OMATION_MEMORY_WRITER`에 신뢰하는 기록기의 절대 경로를 지정하거나 `off`로 끌 수 있습니다.

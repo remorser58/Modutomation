@@ -64,8 +64,8 @@ it("atomically replaces private settings and rejects shared Windows directories 
             [
               "$ErrorActionPreference='Stop'",
               "$user=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-              "$paths=@($env:MODU_TEST_FOLDER)+(Get-ChildItem -LiteralPath $env:MODU_TEST_FOLDER).FullName",
-              "foreach ($path in $paths) { $acl=Get-Acl -LiteralPath $path; $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]); if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $user) {throw $acl.Sddl} }",
+              "$dir=[IO.DirectoryInfo]::new($env:MODU_TEST_FOLDER)",
+              "foreach ($item in @($dir)+$dir.GetFiles()) { $acl=$item.GetAccessControl(); $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]); if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $user) {throw $acl.Sddl} }",
             ].join("; "),
           ],
           { env: { ...process.env, MODU_TEST_FOLDER: dir } },
@@ -93,35 +93,40 @@ it("serves authenticated loopback requests exclusively and releases the database
   if (!port) throw new Error("No TCP port allocated");
   saveConfig(configDir, { host: hostname, port });
   writeFileSync(join(configDir, "owner.key"), owner + "\r\n");
-  // Keep the runner's console out of the Ctrl+C broadcast, even when launched interactively.
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "-e",
-      `
+  // AllocConsole resets control handlers. Start Bun after allocating the private console
+  // so its real Ctrl+C handler is registered and no event can reach the test runner.
+  const command = windows
+    ? [
+        process.execPath,
+        "-e",
+        `
     import { dlopen } from "bun:ffi";
-    import { runCli } from "./src/cli.ts";
-    if (process.platform==="win32") {
-      const {symbols}=dlopen("kernel32.dll",{FreeConsole:{args:[],returns:"i32"},AllocConsole:{args:[],returns:"i32"},GenerateConsoleCtrlEvent:{args:["u32","u32"],returns:"i32"}});
-      symbols.FreeConsole();
-      if (!symbols.AllocConsole()) throw new Error("Cannot allocate a private console");
-      process.stdin.once("data",()=>{
-        process.stdin.pause();
-        if(!symbols.GenerateConsoleCtrlEvent(0,0)) throw new Error("Ctrl+C failed");
-      });
-    }
-    await runCli(["serve"]);
+    const {symbols}=dlopen("kernel32.dll",{
+      FreeConsole:{args:[],returns:"i32"},
+      AllocConsole:{args:[],returns:"i32"},
+      SetConsoleCtrlHandler:{args:["ptr","i32"],returns:"i32"},
+      GenerateConsoleCtrlEvent:{args:["u32","u32"],returns:"i32"}
+    });
+    symbols.FreeConsole();
+    if (!symbols.AllocConsole()) throw new Error("Cannot allocate a private console");
+    const gateway=Bun.spawn([process.execPath,"src/cli.ts","serve"],{stdin:"ignore",stdout:"ignore",stderr:"inherit",windowsHide:false});
+    if (!symbols.SetConsoleCtrlHandler(null,1)) throw new Error("Cannot shield the console owner");
+    process.stdin.once("data",()=>{
+      process.stdin.pause();
+      if (!symbols.GenerateConsoleCtrlEvent(0,0)) throw new Error("Ctrl+C failed");
+    });
+    process.exitCode=await gateway.exited;
   `,
-    ],
-    {
-      cwd: join(import.meta.dir, ".."),
-      env: { ...process.env, MODUTOMATION_CONFIG_DIR: configDir },
-      stdin: "pipe",
-      stderr: "pipe",
-      stdout: "ignore",
-      timeout: 15000,
-    },
-  );
+      ]
+    : [process.execPath, "src/cli.ts", "serve"];
+  const child = Bun.spawn(command, {
+    cwd: join(import.meta.dir, ".."),
+    env: { ...process.env, MODUTOMATION_CONFIG_DIR: configDir },
+    stdin: "pipe",
+    stderr: "pipe",
+    stdout: "ignore",
+    timeout: 15000,
+  });
   try {
     const reader = child.stderr.getReader();
     const ready = await reader.read();
