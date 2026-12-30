@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { ModuValidationError } from "../core/errors.ts";
+import { rejectWindowsLinks } from "../core/private-fs.ts";
 import { PROVIDER_IDS } from "../core/types.ts";
 import { fetchDaumTrends, synthesizeEeumSpeech } from "../providers/eeum-extras.ts";
 import type { ModuRuntime } from "../runtime.ts";
@@ -66,6 +67,7 @@ export async function runChatCommand(runtime: ModuRuntime, argv: readonly string
 
   if (outputPath) {
     const absOut = resolve(outputPath);
+    rejectWindowsLinks(absOut);
     mkdirSync(dirname(absOut), { recursive: true });
     writeFileSync(absOut, `${result.assistantTurn.content}\n`, "utf8");
   }
@@ -168,6 +170,7 @@ export async function runTtsCommand(runtime: ModuRuntime, argv: readonly string[
   const voice = parsed.values.voice;
   const outPath = resolve(parsed.values.output);
   const bytes = await synthesizeEeumSpeech({ provider: runtime.eeum, text, voice, speed });
+  rejectWindowsLinks(outPath);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, bytes);
   process.stdout.write(`Saved ${bytes.byteLength} bytes (${voice}) to ${outPath}\n`);

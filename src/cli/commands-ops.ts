@@ -71,43 +71,43 @@ export async function runAuthCommand(runtime: ModuRuntime, argv: readonly string
     return;
   }
 
-  if (sub === "init-key") {
-    const parsed = parseCliArgs({
-      args: rest,
-      options: {
-        force: { type: "boolean", default: false },
-        show: { type: "boolean", default: false },
-        json: { type: "boolean", default: false },
-      },
-    });
-    const keyPath = join(runtime.configDir, "owner.key");
-    checkPrivateFile(keyPath);
-    let created = false;
-    let token = "";
-    if (existsSync(keyPath) && !parsed.values.force) {
-      token = readFileSync(keyPath, "utf8").trim();
-      if (!token) {
-        throw new ModuValidationError(
-          `기존 키 파일이 비어 있습니다: ${keyPath}\n다시 생성하려면 modu auth init-key --force를 실행하세요.`,
-          { field: "owner.key" },
-        );
-      }
-    } else {
-      token = randomBytes(32).toString("base64url");
-      atomicWriteText(keyPath, `${token}\n`, 0o600);
-      created = true;
-    }
-    const output = parsed.values.show ? { keyPath, created, key: token } : { keyPath, created };
-    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
-    return;
-  }
-
   throw new ModuValidationError(
     `알 수 없는 auth 명령입니다: ${sub} (status|import-curl|clear|init-key)`,
     {
       field: "subcommand",
     },
   );
+}
+
+// Key repair must also work when the configured key prevents the runtime from starting.
+export function runInitKeyCommand(configDir: string, argv: readonly string[]): void {
+  const parsed = parseCliArgs({
+    args: argv,
+    options: {
+      force: { type: "boolean", default: false },
+      show: { type: "boolean", default: false },
+      json: { type: "boolean", default: false },
+    },
+  });
+  const keyPath = join(configDir, "owner.key");
+  checkPrivateFile(keyPath);
+  let created = false;
+  let token = "";
+  if (existsSync(keyPath) && !parsed.values.force) {
+    token = readFileSync(keyPath, "utf8").trim();
+    if (!token) {
+      throw new ModuValidationError(
+        `기존 키 파일이 비어 있습니다: ${keyPath}\n다시 생성하려면 modu auth init-key --force를 실행하세요.`,
+        { field: "owner.key" },
+      );
+    }
+  } else {
+    token = randomBytes(32).toString("base64url");
+    atomicWriteText(keyPath, `${token}\n`, 0o600);
+    created = true;
+  }
+  const output = parsed.values.show ? { keyPath, created, key: token } : { keyPath, created };
+  process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
 }
 
 export function runConnectCommand(runtime: ModuRuntime, argv: readonly string[]): void {

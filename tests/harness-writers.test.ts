@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { ModuConfigSchema } from "../src/core/config.ts";
-import { newSessionId } from "../src/core/types.ts";
+import { asSessionId, newSessionId } from "../src/core/types.ts";
 import { importHarnessIntoStore, parseHarnessSessionFile } from "../src/harness/importer.ts";
 import { HarnessMirrorService } from "../src/harness/registry.ts";
 import { SessionStore } from "../src/session/store.ts";
@@ -72,7 +72,7 @@ describe("Native Harness Session Writers & Importer", () => {
     const session = store.createSession({ id: sid, title: "하네스 테스트", cwd });
     const usage = { inputTokens: 120, outputTokens: 80, totalTokens: 200 };
 
-    const res1 = mirror.mirrorTurn({
+    const first: Parameters<typeof mirror.mirrorTurn>[0] = {
       sessionId: session.id,
       title: session.title,
       cwd: session.cwd,
@@ -87,7 +87,8 @@ describe("Native Harness Session Writers & Importer", () => {
       latencyMs: 110,
       fallbackUsed: false,
       timestampIso: "2026-12-15T04:30:00.000Z",
-    });
+    };
+    const res1 = mirror.mirrorTurn(first);
 
     const byTarget = new Map(res1.map((r) => [r.target, r]));
     expect(byTarget.get("omp")?.ok).toBe(true);
@@ -153,6 +154,8 @@ describe("Native Harness Session Writers & Importer", () => {
       expect(raw).toContain("[Anthropic key hidden]");
 
       const parsed = parseHarnessSessionFile(target, path);
+      expect(parsed.sourceId).toBe(session.id);
+      expect(parsed.turns[0]?.content).toContain("[Anthropic key hidden]");
       expect(parsed.turns.length).toBe(4);
       expect(parsed.turns[1]?.content).toBe("서울 날씨는 맑음입니다");
       expect(parsed.turns[2]?.content).toBe("두 번째 질문");
@@ -200,6 +203,17 @@ describe("Native Harness Session Writers & Importer", () => {
       }
     }
 
+    const escaped = asSessionId("../other");
+    store.createSession({ id: escaped, cwd });
+    const [result] = mirror.mirrorTurn({
+      ...first,
+      sessionId: escaped,
+      targetsOverride: ["modu-jsonl"],
+    });
+    expect(result?.ok).toBe(true);
+    const transcript = result?.filePath ?? "";
+    expect(dirname(transcript)).toBe(join(cfgDir, "sessions"));
+    expect(parseHarnessSessionFile("modu-jsonl", transcript).sourceId).toBe(escaped);
     store.close();
   });
 });

@@ -276,6 +276,15 @@ describe("Modutomation 2cli (CLI-Anything)", () => {
     );
     expect(keyRes.exitCode).toBe(0);
     expect(existsSync(join(tempDir, "owner.key"))).toBe(true);
+    const args = [process.execPath, "src/cli.ts", "--config-dir", tempDir];
+    writeFileSync(join(tempDir, "owner.key"), "\r\n");
+    expect(Bun.spawnSync([...args, "status", "--json"]).exitCode).not.toBe(0);
+    expect(Bun.spawnSync([...args, "auth", "init-key", "--force"]).exitCode).toBe(0);
+    expect(readFileSync(join(tempDir, "owner.key"), "utf8").trim()).not.toBe("");
+    const missing = Bun.spawnSync([...args, "status", "--json"], {
+      env: { ...process.env, MODUTOMATION_API_KEY_FILE: join(tempDir, "missing.key") },
+    });
+    expect(missing.exitCode).not.toBe(0);
 
     const badFileRes = Bun.spawnSync(
       [

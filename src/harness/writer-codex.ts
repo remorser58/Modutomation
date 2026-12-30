@@ -4,6 +4,7 @@ import { checkPrivateFile, ensurePrivateDir } from "../core/private-fs.ts";
 import { dirname, join } from "node:path";
 import { generateUuidV7, type SessionId, type TokenUsage } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
+import { sessionFileId } from "./paths.ts";
 
 export type CodexMirrorTurnInput = {
   readonly rootDir: string;
@@ -33,7 +34,7 @@ function buildCodexFilePath(rootDir: string, sessionId: SessionId, iso: string):
     yyyy,
     mm,
     dd,
-    `rollout-${yyyy}-${mm}-${dd}T${hh}-${min}-${ss}-${sessionId}.jsonl`,
+    `rollout-${yyyy}-${mm}-${dd}T${hh}-${min}-${ss}-${sessionFileId(sessionId)}.jsonl`,
   );
 }
 

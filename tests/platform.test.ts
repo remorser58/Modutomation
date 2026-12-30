@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, saveConfig } from "../src/core/config.ts";
 import { ModuConfigError } from "../src/core/errors.ts";
+import { CookieJar } from "../src/http/cookie-jar.ts";
 import { resolveMneMopiWriter, writeMneMopiTurn } from "../src/session/mnemopi.ts";
 import { SessionStore } from "../src/session/store.ts";
 
@@ -35,10 +36,51 @@ it("isolates memory by default and delivers UTF-8 over stdin to a trusted writer
     };
     writeMneMopiTurn(payload, options);
     expect(JSON.parse(readFileSync(output, "utf8"))).toEqual(payload);
+    if (windows) {
+      const batch = join(bin, "omation-memory.cmd");
+      writeFileSync(batch, '@"%MODU_TEST_BUN%" "%~dp0omation-memory.ts"\r\n', "ascii");
+      writeFileSync(join(homeDir, "cmd.exe"), "untrusted");
+      const next = { ...payload, id: crypto.randomUUID() };
+      const result = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "../src/session/windows-writer.ts"), batch],
+        {
+          cwd: homeDir,
+          env: { ...process.env, ComSpec: "cmd.exe", MODU_TEST_BUN: process.execPath },
+          stdin: Buffer.from(JSON.stringify(next)),
+          timeout: 5000,
+        },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(readFileSync(output, "utf8"))).toEqual(next);
+
+      // The detached descendant outlives its parent unless the supervisor closes a Windows job.
+      const pidFile = join(homeDir, "child.pid");
+      writeFileSync(
+        target,
+        `
+        const child=Bun.spawn(["powershell.exe","-NoProfile","-NonInteractive","-Command","[Threading.ManualResetEvent]::new($false).WaitOne(15000)"],{detached:true,stdio:["ignore","ignore","ignore"]});
+        await Bun.write(${JSON.stringify(pidFile)},String(child.pid));
+        child.unref();
+      `,
+      );
+      writeMneMopiTurn(payload, options);
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      const stopped = Bun.spawnSync([
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "try { $p=[Diagnostics.Process]::GetProcessById(" +
+          pid +
+          "); if (!$p.WaitForExit(3000)) { exit 1 } } catch [ArgumentException] { exit 0 }",
+      ]);
+      expect(stopped.exitCode, stopped.stderr.toString()).toBe(0);
+    }
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
-});
+}, 15000);
 
 it("atomically replaces private settings and rejects shared Windows directories and junctions", () => {
   const root = mkdtempSync(join(tmpdir(), "modu-state-"));
@@ -52,6 +94,18 @@ it("atomically replaces private settings and rejects shared Windows directories 
       const link = join(root, "redirect");
       symlinkSync(dir, link, "junction");
       expect(() => loadConfig(link)).toThrow(ModuConfigError);
+      const init = Bun.spawnSync([
+        process.execPath,
+        "src/cli.ts",
+        "--config-dir",
+        dir,
+        "auth",
+        "init-key",
+      ]);
+      expect(init.exitCode, init.stderr.toString()).toBe(0);
+      const jar = new CookieJar(join(dir, "cookies.json"));
+      jar.applySetCookies("https://example.com/", ["token=" + crypto.randomUUID() + "; Secure"]);
+      jar.save();
       const db = join(dir, "state.sqlite");
       const store = new SessionStore(db);
       try {

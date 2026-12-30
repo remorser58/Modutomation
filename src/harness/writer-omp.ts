@@ -8,7 +8,7 @@ import {
   type TokenUsage,
 } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
-import { encodeCwdPath } from "./paths.ts";
+import { encodeCwdPath, sessionFileId } from "./paths.ts";
 
 export type OmpMirrorTurnInput = {
   readonly target: Extract<HarnessTarget, "omp" | "senpi" | "pi">;
@@ -41,7 +41,7 @@ export function writeOmpSessionTurn(input: OmpMirrorTurnInput): HarnessLinkRecor
       input.rootDir,
       "sessions",
       encodeCwdPath(input.cwd, input.target, input.homeDir),
-      `${sanitizeTimestampForFilename(input.timestampIso)}_${input.sessionId}.jsonl`,
+      `${sanitizeTimestampForFilename(input.timestampIso)}_${sessionFileId(input.sessionId)}.jsonl`,
     );
 
   ensurePrivateDir(dirname(filePath));

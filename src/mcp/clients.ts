@@ -157,6 +157,7 @@ export function detectMcpClients(options?: ClientPathOptions): readonly McpClien
     let registered = false;
     if (configExists) {
       if (id === "codex") {
+        checkPrivateFile(configPath);
         registered = hasCodexMcpServer(readFileSync(configPath, "utf8"));
       } else {
         try {

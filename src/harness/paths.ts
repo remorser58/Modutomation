@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -11,6 +12,17 @@ export type HarnessPathOptions = {
   readonly homeDir?: string | undefined;
   readonly rootOverrides?: Partial<Readonly<Record<HarnessTarget, string>>> | undefined;
 };
+
+const windowsDevice = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]) *(?:\.|$)/i;
+
+// Explicit API session IDs are opaque. Preserve them inside the transcript, but never
+// interpret them as path components, stream names or Windows device aliases.
+export function sessionFileId(id: string): string {
+  if (/[\\/:*?"<>|]/.test(id) || windowsDevice.test(id) || /\p{Cc}/u.test(id)) {
+    return createHash("sha256").update(id).digest("hex");
+  }
+  return id;
+}
 
 function canonical(path: string): string {
   const absolute = resolve(path);
@@ -53,7 +65,11 @@ export function resolveOmpAgentRoot(home: string, env: Record<string, string | u
   const profile = (env["OMP_PROFILE"] ?? env["PI_PROFILE"])?.trim();
   const configRoot = join(home, env["PI_CONFIG_DIR"]?.trim() || ".omp");
   if (profile && profile !== "default") {
-    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) || profile.endsWith("."))
+    if (
+      !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||
+      profile.endsWith(".") ||
+      windowsDevice.test(profile)
+    )
       throw new Error("Invalid OMP profile");
     return join(configRoot, "profiles", profile, "agent");
   }

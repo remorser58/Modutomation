@@ -104,23 +104,21 @@ export function resolveGatewayApiKey(
   if (fromConfig) {
     return fromConfig;
   }
-  const keyFileCandidates = [
-    env["MODUTOMATION_API_KEY_FILE"]?.trim(),
-    config.apiKeyFile.trim(),
-    join(configDir, "owner.key"),
-  ];
-  for (const candidate of keyFileCandidates) {
-    if (!candidate) continue;
-    checkPrivateFile(candidate);
-    if (!existsSync(candidate)) continue;
-    try {
-      const token = readFileSync(candidate, "utf8").trim();
-      if (token) {
-        return token;
-      }
-    } catch {
-      // no-excuse-ok: catch (unreadable key file skipped in favor of next source)
-    }
+  const explicit = env["MODUTOMATION_API_KEY_FILE"]?.trim() || config.apiKeyFile.trim();
+  const candidate = explicit || join(configDir, "owner.key");
+  checkPrivateFile(candidate);
+  let token: string;
+  try {
+    token = readFileSync(candidate, "utf8").trim();
+  } catch (cause) {
+    if (!explicit && cause instanceof Error && "code" in cause && cause.code === "ENOENT")
+      return "";
+    throw new ModuConfigError(`Cannot read the configured API key at ${candidate}`, {
+      configPath: candidate,
+      cause,
+    });
   }
-  return "";
+  if (!token)
+    throw new ModuConfigError(`Empty API key file at ${candidate}`, { configPath: candidate });
+  return token;
 }

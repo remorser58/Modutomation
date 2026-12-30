@@ -7,7 +7,13 @@ import {
   runTrendCommand,
   runTtsCommand,
 } from "./cli/commands-chat.ts";
-import { runAuthCommand, runConnectCommand, runDoctorCommand } from "./cli/commands-ops.ts";
+import {
+  runAuthCommand,
+  runInitKeyCommand,
+  runConnectCommand,
+  runDoctorCommand,
+} from "./cli/commands-ops.ts";
+import { resolveConfigDir } from "./core/config.ts";
 import { runSessionCommand } from "./cli/commands-session.ts";
 import { classifyExitCode } from "./cli/exit-codes.ts";
 import { runReplCommand } from "./cli/repl.ts";
@@ -139,6 +145,10 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (cmd === "serve") {
     await runServeCommand(configDir, rest.slice(1));
+    return 0;
+  }
+  if (cmd === "auth" && rest[1] === "init-key") {
+    runInitKeyCommand(resolveConfigDir({ overrideDir: configDir }), rest.slice(2));
     return 0;
   }
 

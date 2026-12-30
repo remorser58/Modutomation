@@ -9,6 +9,7 @@ import type {
   TokenUsage,
 } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
+import { sessionFileId } from "./paths.ts";
 
 export type JsonlMirrorTurnInput = {
   readonly rootDir: string;
@@ -30,7 +31,8 @@ export type JsonlMirrorTurnInput = {
 };
 
 export function writeModuJsonlTurn(input: JsonlMirrorTurnInput): HarnessLinkRecord {
-  const filePath = input.existingLink?.filePath || join(input.rootDir, `${input.sessionId}.jsonl`);
+  const filePath =
+    input.existingLink?.filePath || join(input.rootDir, `${sessionFileId(input.sessionId)}.jsonl`);
   ensurePrivateDir(dirname(filePath));
   checkPrivateFile(filePath);
 

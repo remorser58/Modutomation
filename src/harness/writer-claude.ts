@@ -4,7 +4,7 @@ import { checkPrivateFile, ensurePrivateDir } from "../core/private-fs.ts";
 import { dirname, join } from "node:path";
 import { generateUuidV7, type SessionId, type TokenUsage } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
-import { encodeCwdPath } from "./paths.ts";
+import { encodeCwdPath, sessionFileId } from "./paths.ts";
 
 export type ClaudeMirrorTurnInput = {
   readonly rootDir: string;
@@ -22,7 +22,12 @@ export type ClaudeMirrorTurnInput = {
 export function writeClaudeSessionTurn(input: ClaudeMirrorTurnInput): HarnessLinkRecord {
   const filePath =
     input.existingLink?.filePath ||
-    join(input.rootDir, "projects", encodeCwdPath(input.cwd, "claude"), `${input.sessionId}.jsonl`);
+    join(
+      input.rootDir,
+      "projects",
+      encodeCwdPath(input.cwd, "claude"),
+      `${sessionFileId(input.sessionId)}.jsonl`,
+    );
   ensurePrivateDir(dirname(filePath));
   checkPrivateFile(filePath);
 
