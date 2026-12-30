@@ -61,6 +61,10 @@ export function encodeCwdPath(
   return "--" + encode(path.replace(/^[/\\]/, "")) + "--";
 }
 
+class InvalidOmpProfileError extends Error {
+  readonly name = "InvalidOmpProfileError";
+}
+
 export function resolveOmpAgentRoot(home: string, env: Record<string, string | undefined>): string {
   const profile = (env["OMP_PROFILE"] ?? env["PI_PROFILE"])?.trim();
   const configRoot = join(home, env["PI_CONFIG_DIR"]?.trim() || ".omp");
@@ -70,7 +74,7 @@ export function resolveOmpAgentRoot(home: string, env: Record<string, string | u
       profile.endsWith(".") ||
       windowsDevice.test(profile)
     )
-      throw new Error("Invalid OMP profile");
+      throw new InvalidOmpProfileError("Invalid OMP profile");
     return join(configRoot, "profiles", profile, "agent");
   }
   const explicit = env["PI_CODING_AGENT_DIR"]?.trim();
@@ -110,20 +114,16 @@ export function detectInstalledHarnesses(options: HarnessPathOptions): readonly 
   if (options.mirrorMode === "off") {
     return [];
   }
-  const home = options.homeDir?.trim() || userHome();
-  const env = options.env ?? process.env;
+  const native: HarnessPathOptions = { ...options, mirrorMode: "native" };
   const detected: HarnessTarget[] = [];
 
   const probeTargets: readonly HarnessTarget[] = ["omp", "codex", "claude", "senpi", "pi"];
   for (const target of probeTargets) {
-    const root = resolveHarnessRoot(target, {
-      ...options,
-      mirrorMode: "native",
-      homeDir: home,
-      env,
-    });
-    if (existsSync(root)) {
-      detected.push(target);
+    try {
+      if (existsSync(resolveHarnessRoot(target, native))) detected.push(target);
+    } catch (error) {
+      // Explicit targets still resolve their own roots and report configuration errors.
+      if (!(error instanceof InvalidOmpProfileError)) throw error;
     }
   }
   detected.push("modu-jsonl");

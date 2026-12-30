@@ -1,26 +1,60 @@
-import { dlopen } from "bun:ffi";
-import { spawnSync } from "node:child_process";
+import { dlopen, type Library } from "bun:ffi";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { statSync } from "node:fs";
 import { delimiter, extname, isAbsolute, join, parse } from "node:path";
+import { ModuError } from "../core/errors.ts";
 
-// Join before starting the writer. If the caller times out or exits, Windows closes this
-// process's non-inheritable handle and terminates every descendant, even a hung one.
-const { symbols } = dlopen("kernel32.dll", {
-  CreateJobObjectW: { args: ["ptr", "ptr"], returns: "ptr" },
-  SetInformationJobObject: { args: ["ptr", "u32", "ptr", "u32"], returns: "i32" },
-  AssignProcessToJobObject: { args: ["ptr", "i64"], returns: "i32" },
-});
-const job = symbols.CreateJobObjectW(null, null);
-const JobObjectExtendedLimitInformation = 9;
-const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
-const limits = Buffer.alloc(144); // Win64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 16);
-if (
-  !job ||
-  !symbols.SetInformationJobObject(job, JobObjectExtendedLimitInformation, limits, limits.length) ||
-  !symbols.AssignProcessToJobObject(job, -1n)
-) {
-  throw new Error("Cannot contain the memory writer in a Windows job");
+const jobFunctions = {
+  CreateJobObjectW: { args: ["ptr", "ptr"], returns: "u64" },
+  OpenJobObjectW: { args: ["u32", "i32", "ptr"], returns: "u64" },
+  SetInformationJobObject: { args: ["u64", "u32", "ptr", "u32"], returns: "i32" },
+  AssignProcessToJobObject: { args: ["u64", "i64"], returns: "i32" },
+  CloseHandle: { args: ["u64"], returns: "i32" },
+} as const;
+
+let kernel: Library<typeof jobFunctions> | undefined;
+
+function windowsJobs() {
+  kernel ??= dlopen("kernel32.dll", jobFunctions);
+  return kernel.symbols;
+}
+
+export function spawnWindowsWriter(writer: string, options: SpawnSyncOptions) {
+  const symbols = windowsJobs();
+  const name = "Local\\Modutomation-" + crypto.randomUUID();
+  const job = symbols.CreateJobObjectW(null, Buffer.from(name + "\0", "utf16le"));
+  if (!job) throw new ModuError("WINDOWS_JOB", "Cannot create the memory writer job");
+  try {
+    const extendedLimitInfo = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const limits = Buffer.alloc(144); // Win64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    limits.writeUInt32LE(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 16);
+    if (!symbols.SetInformationJobObject(job, extendedLimitInfo, limits, limits.length)) {
+      throw new ModuError("WINDOWS_JOB", "Cannot enforce memory writer cleanup");
+    }
+    return spawnSync(process.execPath, ["--no-env-file", import.meta.path, writer, name], options);
+  } finally {
+    symbols.CloseHandle(job);
+  }
+}
+
+function joinWriterJob(name: string): void {
+  const symbols = windowsJobs();
+  const JOB_OBJECT_ASSIGN_PROCESS = 1;
+  const job = symbols.OpenJobObjectW(
+    JOB_OBJECT_ASSIGN_PROCESS,
+    0,
+    Buffer.from(name + "\0", "utf16le"),
+  );
+  if (!job) throw new ModuError("WINDOWS_JOB", "Cannot open the caller's memory writer job");
+  try {
+    if (!symbols.AssignProcessToJobObject(job, -1n)) {
+      throw new ModuError("WINDOWS_JOB", "Cannot join the caller's memory writer job");
+    }
+  } finally {
+    // Before spawning anything, leave the caller as sole owner even if it is forcibly killed.
+    symbols.CloseHandle(job);
+  }
 }
 
 function fullyQualified(path: string): boolean {
@@ -59,12 +93,25 @@ function invocation(writer: string): [string, ...string[]] {
       return [process.execPath, writer];
   }
 }
-const writer = Bun.argv[2];
-if (!writer) throw new Error("Missing writer path");
-const [command, ...args] = invocation(writer);
-const result = spawnSync(command, args, {
-  windowsVerbatimArguments: /\.(cmd|bat)$/i.test(writer),
-  windowsHide: true,
-  stdio: ["inherit", "ignore", "ignore"],
-});
-process.exitCode = result.status ?? 1;
+
+if (import.meta.main) {
+  const [writer, name] = Bun.argv.slice(2);
+  if (!writer) throw new Error("Missing writer path");
+  const options: SpawnSyncOptions = {
+    shell: false,
+    windowsHide: true,
+    stdio: ["inherit", "ignore", "ignore"],
+  };
+  if (name) {
+    joinWriterJob(name);
+    const [command, ...args] = invocation(writer);
+    const result = spawnSync(command, args, {
+      ...options,
+      windowsVerbatimArguments: /\.(cmd|bat)$/i.test(writer),
+    });
+    process.exitCode = result.status ?? 1;
+  } else {
+    // A standalone invocation is itself the owner and needs a separate launcher.
+    process.exitCode = spawnWindowsWriter(writer, options).status ?? 1;
+  }
+}

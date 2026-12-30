@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { userHome } from "../core/home.ts";
 import { extname, isAbsolute, join, parse } from "node:path";
 import { rejectWindowsLinks } from "../core/private-fs.ts";
+import { spawnWindowsWriter } from "./windows-writer.ts";
 
 export const MNEMOPI_WRITER_ENV = "OMATION_MEMORY_WRITER";
 const DEFAULT_WRITER_NAME = "omation-memory";
@@ -140,18 +141,17 @@ export function writeMneMopiTurn(
       options.timeoutMs > 0
         ? options.timeoutMs
         : DEFAULT_TIMEOUT_MS;
-    const windows = process.platform === "win32";
-    const result = spawnSync(
-      windows ? process.execPath : target.path,
-      windows ? [join(import.meta.dir, "windows-writer.ts"), target.path] : [],
-      {
-        input: Buffer.from(body, "utf8"),
-        shell: false,
-        stdio: ["pipe", "ignore", "ignore"],
-        timeout: timeoutMs,
-        windowsHide: true,
-      },
-    );
+    const spawnOptions: SpawnSyncOptions = {
+      input: Buffer.from(body, "utf8"),
+      shell: false,
+      stdio: ["pipe", "ignore", "ignore"],
+      timeout: timeoutMs,
+      windowsHide: true,
+    };
+    const result =
+      process.platform === "win32"
+        ? spawnWindowsWriter(target.path, spawnOptions)
+        : spawnSync(target.path, [], spawnOptions);
     if (!result.error && result.status === 0) {
       return;
     }
