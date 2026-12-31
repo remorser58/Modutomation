@@ -1,8 +1,8 @@
 const SECTION_HEADER_RE = /^\[mcp_servers\.modutomation\]\s*(?:#.*)?$/;
-const ANY_TABLE_HEADER_RE = /^\[[^\]]+\]\s*(?:#.*)?$/;
+const ANY_TABLE_HEADER_RE = /^\[.+\]\s*(?:#.*)?$/;
 
 function escapeTomlString(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  return JSON.stringify(value).slice(1, -1).replaceAll("\x7f", "\\u007f");
 }
 
 export function hasCodexMcpServer(tomlText: string): boolean {
@@ -13,6 +13,7 @@ export function removeCodexMcpServer(tomlText: string): {
   readonly content: string;
   readonly removed: boolean;
 } {
+  const eol = tomlText.includes("\r\n") ? "\r\n" : "\n";
   const lines = tomlText.split(/\r?\n/);
   const kept: string[] = [];
   let skipping = false;
@@ -33,12 +34,9 @@ export function removeCodexMcpServer(tomlText: string): {
     }
   }
 
-  const normalized = kept
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trimEnd();
+  const normalized = kept.join(eol).trimEnd();
   return {
-    content: normalized ? `${normalized}\n` : "",
+    content: normalized ? normalized + eol : "",
     removed,
   };
 }
@@ -64,6 +62,7 @@ export function upsertCodexMcpServer(
       .join(", ");
     lines.push(`env = { ${envPairs} }`);
   }
-  const block = lines.join("\n");
-  return stripped ? `${stripped}\n\n${block}\n` : `${block}\n`;
+  const eol = tomlText.includes("\r\n") ? "\r\n" : "\n";
+  const block = lines.join(eol);
+  return stripped ? [stripped, "", block, ""].join(eol) : block + eol;
 }

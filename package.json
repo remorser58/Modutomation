@@ -1,6 +1,6 @@
 {
   "name": "modutomation",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "bin": {
     "modu": "./src/cli.ts",
@@ -20,7 +20,7 @@
     "typecheck": "tsc --noEmit",
     "check": "bun run lint && bun run fmt:check && bun run typecheck && bun run test",
     "check:fix": "oxlint --type-aware --fix && oxfmt",
-    "test": "NO_PROXY=127.0.0.1,localhost,::1 bun test"
+    "test": "bun test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

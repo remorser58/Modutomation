@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { checkPrivateFile, ensurePrivateDir } from "../core/private-fs.ts";
 import { dirname, join } from "node:path";
 import type {
   ContextStrategy,
@@ -8,6 +9,7 @@ import type {
   TokenUsage,
 } from "../core/types.ts";
 import type { HarnessLinkRecord } from "../session/types.ts";
+import { sessionFileId } from "./paths.ts";
 
 export type JsonlMirrorTurnInput = {
   readonly rootDir: string;
@@ -29,8 +31,10 @@ export type JsonlMirrorTurnInput = {
 };
 
 export function writeModuJsonlTurn(input: JsonlMirrorTurnInput): HarnessLinkRecord {
-  const filePath = input.existingLink?.filePath || join(input.rootDir, `${input.sessionId}.jsonl`);
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+  const filePath =
+    input.existingLink?.filePath || join(input.rootDir, `${sessionFileId(input.sessionId)}.jsonl`);
+  ensurePrivateDir(dirname(filePath));
+  checkPrivateFile(filePath);
 
   const lines: string[] = [];
   if (!existsSync(filePath)) {
@@ -64,7 +68,11 @@ export function writeModuJsonlTurn(input: JsonlMirrorTurnInput): HarnessLinkReco
     }),
   );
 
-  appendFileSync(filePath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+  appendFileSync(filePath, `${lines.join("\n")}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: input.existingLink ? "a" : "ax",
+  });
 
   return {
     sessionId: input.sessionId,

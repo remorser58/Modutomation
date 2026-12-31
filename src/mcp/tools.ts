@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { MODEL_CATALOG } from "../core/catalog.ts";
+import { rejectWindowsLinks } from "../core/private-fs.ts";
 import { maskSecretText } from "../core/secret-shield.ts";
 import { HARNESS_TARGETS, PROVIDER_IDS, RESEARCH_MODES } from "../core/types.ts";
 import { fetchAdotNotes } from "../providers/adot-extras.ts";
@@ -125,6 +126,7 @@ export function createModuMcpServer(runtime: ModuRuntime): McpServer {
       });
       if (args.output_path?.trim()) {
         const dest = resolve(args.output_path.trim());
+        rejectWindowsLinks(dest);
         mkdirSync(dirname(dest), { recursive: true });
         writeFileSync(dest, bytes);
         return textResult(

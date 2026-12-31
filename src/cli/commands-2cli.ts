@@ -15,9 +15,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { userHome } from "../core/home.ts";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { rejectWindowsLinks } from "../core/private-fs.ts";
 import { ModuValidationError } from "../core/errors.ts";
 import { PROVIDER_IDS } from "../core/types.ts";
 import { MODUTOMATION_VERSION } from "../index.ts";
@@ -112,8 +113,8 @@ export async function runCmdCommand(runtime: ModuRuntime, argv: readonly string[
     positionals: parsed.positionals,
     files: parsed.values.file,
   });
-  const sysPrompt =
-    'You are a concise macOS/Linux shell command advisor. Respond ONLY with a valid JSON object {"command": "...", "explanation": "..."} without markdown fences. Suggest a safe single command that satisfies the user\'s request. Never run destructive actions without warning.';
+  const shell = process.platform === "win32" ? "Windows PowerShell" : "macOS/Linux shell";
+  const sysPrompt = `You are a concise ${shell} command advisor. Respond ONLY with a valid JSON object {"command": "...", "explanation": "..."} without markdown fences. Suggest a safe single command that satisfies the user's request. Never run destructive actions without warning.`;
   const res = await runtime.manager.executeTurn({
     messages: [
       { role: "system", content: sysPrompt },
@@ -165,7 +166,7 @@ function publishNewShim(binDir: string, name: string, target: string, shim: Buff
   try {
     writeFileSync(fd, shim);
     fsyncSync(fd);
-    fchmodSync(fd, 0o755);
+    if (process.platform !== "win32") fchmodSync(fd, 0o755);
     closeSync(fd);
     open = false;
     try {
@@ -197,17 +198,54 @@ export function runInstallCliCommand(argv: readonly string[]): void {
       json: { type: "boolean", default: false },
     },
   });
-  const binDir = resolve(parsed.values["bin-dir"] ?? join(homedir(), ".local", "bin"));
+  const binDir = resolve(parsed.values["bin-dir"] ?? join(userHome(), ".local", "bin"));
+  rejectWindowsLinks(binDir);
   if (statSync(binDir, { throwIfNoEntry: false })?.isDirectory() === false) {
     throw new ModuValidationError(`디렉터리가 아닙니다: ${binDir}`, { field: "bin-dir" });
   }
   const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../cli.ts");
-  const names = ["modu", "modutomation"] as const;
-  const shim = Buffer.from(`#!/bin/sh\nexec bun '${shellEscapeSingle(cliEntry)}' "$@"\n`);
+  const windows = process.platform === "win32";
+  if (windows && !parsed.values.uninstall && /%[^%]+%/.test(binDir)) {
+    throw new ModuValidationError(
+      "PowerShell이 .cmd 실행 전에 경로의 %이름%을 환경 변수로 바꿉니다. --bin-dir로 다른 폴더를 선택하세요.",
+      { field: "bin-dir" },
+    );
+  }
+  const commands = ["modu", "modutomation"];
+  const names = commands.map((name) => (windows ? name + ".cmd" : name));
+  // cmd reads batch source in the console code page and expands percent signs even in quotes.
+  // The import URL is determined at install time and must survive the caller's shell encoding.
+  const url = Buffer.from(pathToFileURL(cliEntry).href).toString("base64");
+  const shim = windows
+    ? Buffer.from(
+        `@setlocal DisableDelayedExpansion\r\n@set "NoDefaultCurrentDirectoryInExePath=1"\r\n@bun.exe -e "await (await import(Buffer.from('${url}','base64').toString())).runCli(Bun.argv.slice(1))" -- %*\r\n`,
+        "ascii",
+      )
+    : Buffer.from(`#!/bin/sh\nexec bun '${shellEscapeSingle(cliEntry)}' "$@"\n`);
+  if (windows && !parsed.values.uninstall) {
+    const extensions = new Set([
+      "",
+      ".com",
+      ".exe",
+      ".bat",
+      ".ps1",
+      ...(process.env["PATHEXT"] ?? "").toLowerCase().split(";"),
+    ]);
+    extensions.delete(".cmd");
+    for (const name of commands) {
+      for (const ext of extensions) {
+        if (ext && !/^\.[a-z0-9]+$/.test(ext)) continue;
+        const other = join(binDir, name + ext);
+        if (lstatSync(other, { throwIfNoEntry: false }))
+          throw new ModuValidationError(`실행 파일 이름 충돌: ${other}`, { field: "bin-dir" });
+      }
+    }
+  }
 
   // Check both names before changing either one, including dangling symlinks.
   const targets = names.map((name) => {
     const target = join(binDir, name);
+    rejectWindowsLinks(target);
     const existing = lstatSync(target, { throwIfNoEntry: false });
     if (!existing) return { name, target, existing };
     if (existing.isFile() && existing.size === shim.length && readFileSync(target).equals(shim)) {
@@ -271,7 +309,7 @@ export function runInstallCliCommand(argv: readonly string[]): void {
   for (const { name, target, existing } of targets) {
     if (!existing) {
       publishNewShim(binDir, name, target, shim);
-    } else if (!(existing.mode & 0o100)) {
+    } else if (!windows && !(existing.mode & 0o100)) {
       const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW, 0o600);
       try {
         if (fstatSync(fd).ino !== existing.ino) {

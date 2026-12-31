@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,8 +144,7 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     const opts = {
       homeDir: fakeHome,
       env: {},
-      configDir: join(tempDir, "cfg"),
-      bunPath: "/usr/local/bin/bun",
+      configDir: join(tempDir, "한글 & % ^ 설정"),
     };
 
     const codexPath = getClientConfigPath("codex", opts);
@@ -153,13 +153,13 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     mkdirSync(join(fakeHome, ".codex"), { recursive: true });
     mkdirSync(join(fakeHome, ".cursor"), { recursive: true });
     mkdirSync(join(fakeHome, ".omp", "agent"), { recursive: true });
-    writeFileSync(
-      codexPath,
-      'model = "gpt-5"\n\n[mcp_servers.existing]\ncommand = "echo"\nargs = ["ok"]\n',
-    );
+    const foreignModel = `model = "${crypto.randomUUID()}"`;
+    const originalToml =
+      foreignModel + '\r\n\r\n[mcp_servers.existing]\r\ncommand = "echo"\r\nargs = ["ok"]\r\n';
+    writeFileSync(codexPath, originalToml);
     writeFileSync(
       cursorPath,
-      JSON.stringify({ mcpServers: { existing: { command: "echo", args: ["hi"] } } }),
+      "\uFEFF" + JSON.stringify({ mcpServers: { existing: { command: "echo", args: ["hi"] } } }),
     );
 
     connectMcpClient("codex", opts);
@@ -168,15 +168,54 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     connectMcpClient("claude-code", opts);
 
     const codexToml = readFileSync(codexPath, "utf8");
-    expect(codexToml).toContain('model = "gpt-5"');
+    expect(codexToml).toContain(foreignModel);
+    expect(codexToml).toStartWith(originalToml);
+    expect(codexToml).not.toMatch(/(?<!\r)\n/);
     expect(codexToml).toContain("[mcp_servers.existing]");
     expect(codexToml).toContain("[mcp_servers.modutomation]");
     expect(existsSync(`${codexPath}.modutomation.bak`)).toBe(true);
+    const parsed = Bun.TOML.parse(codexToml);
+    expect(parsed).toMatchObject({
+      mcp_servers: {
+        modutomation: {
+          command: process.execPath,
+          args: [
+            "run",
+            join(import.meta.dir, "..", "src", "cli.ts"),
+            "mcp",
+            "--config-dir",
+            opts.configDir,
+          ],
+        },
+      },
+    });
 
     const cursorJson = CursorJsonSchema.parse(JSON.parse(readFileSync(cursorPath, "utf8")));
     expect(cursorJson.mcpServers["existing"]).toBeDefined();
-    expect(cursorJson.mcpServers["modutomation"]).toBeDefined();
-
+    const entry = z
+      .object({ command: z.string(), args: z.array(z.string()) })
+      .parse(cursorJson.mcpServers["modutomation"]);
+    expect(entry.command).toBe(process.execPath);
+    const request = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "modu-client", version: Bun.version },
+      },
+    });
+    const result = Bun.spawnSync([entry.command, ...entry.args], {
+      cwd: fakeHome,
+      env: { ...process.env, PATH: "" },
+      stdin: Buffer.from(request + "\r\n"),
+      timeout: 5000,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(McpInitSchema.parse(JSON.parse(result.stdout.toString())).result.serverInfo.name).toBe(
+      "modutomation",
+    );
     const ompJson = OmpJsonSchema.parse(JSON.parse(readFileSync(ompPath, "utf8")));
     expect(ompJson.mcpServers.modutomation.type).toBe("stdio");
 
@@ -196,6 +235,7 @@ describe("MCP Streamable HTTP & Client Auto-Connect", () => {
     const codexAfter = readFileSync(codexPath, "utf8");
     expect(codexAfter).toContain("[mcp_servers.existing]");
     expect(codexAfter).not.toContain("[mcp_servers.modutomation]");
+    expect(codexAfter).toBe(originalToml);
 
     disconnectMcpClient("omp", opts);
     expect(existsSync(ompAssets.agentPath)).toBe(false);

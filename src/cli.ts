@@ -7,7 +7,13 @@ import {
   runTrendCommand,
   runTtsCommand,
 } from "./cli/commands-chat.ts";
-import { runAuthCommand, runConnectCommand, runDoctorCommand } from "./cli/commands-ops.ts";
+import {
+  runAuthCommand,
+  runInitKeyCommand,
+  runConnectCommand,
+  runDoctorCommand,
+} from "./cli/commands-ops.ts";
+import { resolveConfigDir } from "./core/config.ts";
 import { runSessionCommand } from "./cli/commands-session.ts";
 import { classifyExitCode } from "./cli/exit-codes.ts";
 import { runReplCommand } from "./cli/repl.ts";
@@ -27,7 +33,7 @@ Usage:
   modu chat [opts] "<prompt>"          ask 별칭
   modu repl [opts]                     대화형 멀티턴 REPL (TTY 단독 실행 시 기본값)
   modu status [--json]                 프로바이더·세션·하네스 상태 요약
-  modu cmd [opts] "<intent>"           macOS/Linux 셸 명령 추천 (자동 실행 없음)
+  modu cmd [opts] "<intent>"           셸 명령 추천 (자동 실행 없음)
   modu install-cli [--bin-dir D] [--uninstall] [--json]  modu / modutomation 실행 파일 설치·제거
   modu serve [--host H] [--port P]     OpenAI 호환 2api 게이트웨이 + Web Studio + /mcp 시작
   modu mcp                             stdio MCP 서버 실행
@@ -90,30 +96,35 @@ async function runServeCommand(
     throw new ModuValidationError("--port 값은 1~65535 사이의 정수여야 합니다.", { field: "port" });
   }
   const runtime = createModuRuntime({ configDir });
-  const app = createGatewayApp(runtime);
-  const server = Bun.serve({
-    hostname: values.host?.trim() ?? runtime.config.host,
-    port: port ?? runtime.config.port,
-    fetch: app.fetch,
-  });
-
-  process.stderr.write(`Modutomation Studio: http://${server.hostname}:${server.port}/\n`);
-  process.stderr.write(`OpenAI 2api BaseURL: http://${server.hostname}:${server.port}/v1\n`);
-  process.stderr.write(`Streamable HTTP MCP: http://${server.hostname}:${server.port}/mcp\n`);
-
-  await new Promise<void>((resolveStop) => {
-    const shutdown = (): void => {
-      void server.stop(true);
-      runtime.close();
-      resolveStop();
-    };
-    process.once("SIGINT", shutdown);
-    process.once("SIGTERM", shutdown);
-  });
+  try {
+    const app = createGatewayApp(runtime);
+    const server = Bun.serve({
+      hostname: values.host?.trim() ?? runtime.config.host,
+      port: port ?? runtime.config.port,
+      // On Windows this selects SO_EXCLUSIVEADDRUSE, including in a cluster child.
+      reusePort: false,
+      fetch: app.fetch,
+    });
+    const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM"];
+    if (process.platform === "win32") signals.push("SIGHUP", "SIGBREAK");
+    const { promise, resolve: shutdown } = Promise.withResolvers<void>();
+    try {
+      for (const signal of signals) process.once(signal, shutdown);
+      process.stderr.write(`Modutomation Studio: http://${server.hostname}:${server.port}/\n`);
+      process.stderr.write(`OpenAI 2api BaseURL: http://${server.hostname}:${server.port}/v1\n`);
+      process.stderr.write(`Streamable HTTP MCP: http://${server.hostname}:${server.port}/mcp\n`);
+      await promise;
+    } finally {
+      for (const signal of signals) process.off(signal, shutdown);
+      await server.stop(true);
+    }
+  } finally {
+    runtime.close();
+  }
 }
 
-async function main(): Promise<number> {
-  const { configDir, rest } = stripGlobalFlags(Bun.argv.slice(2));
+async function main(argv: readonly string[]): Promise<number> {
+  const { configDir, rest } = stripGlobalFlags(argv);
   const cmd = rest[0];
 
   if (cmd === "-h" || cmd === "--help" || cmd === "help") {
@@ -134,6 +145,10 @@ async function main(): Promise<number> {
   }
   if (cmd === "serve") {
     await runServeCommand(configDir, rest.slice(1));
+    return 0;
+  }
+  if (cmd === "auth" && rest[1] === "init-key") {
+    runInitKeyCommand(resolveConfigDir({ overrideDir: configDir }), rest.slice(2));
     return 0;
   }
 
@@ -196,9 +211,9 @@ async function main(): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+export async function runCli(argv: readonly string[]): Promise<void> {
   try {
-    const code = await main();
+    const code = await main(argv);
     process.exitCode = code;
   } catch (err) {
     // no-excuse-ok: catch (top-level CLI error boundary)
@@ -208,8 +223,8 @@ if (import.meta.main) {
         : err instanceof Error
           ? err.message
           : String(err);
-    const end = Bun.argv.indexOf("--", 2);
-    const wantsJson = Bun.argv.slice(2, end < 0 ? undefined : end).includes("--json");
+    const end = argv.indexOf("--");
+    const wantsJson = argv.slice(0, end < 0 ? undefined : end).includes("--json");
     if (wantsJson) {
       const errCode = err instanceof ModuError ? err.code : "ERROR";
       process.stderr.write(
@@ -221,3 +236,5 @@ if (import.meta.main) {
     process.exitCode = classifyExitCode(err);
   }
 }
+
+if (import.meta.main) await runCli(Bun.argv.slice(2));
